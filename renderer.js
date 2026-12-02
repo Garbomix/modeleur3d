@@ -21,22 +21,53 @@ view.prepend(renderer.domElement);
 const canvas = renderer.domElement;
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0xdfe3ea);
-const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
-camera.position.set(8, 7, 10);
+scene.background = new THREE.Color(0x2a2c33);
+const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 1e6);
 scene.add(new THREE.HemisphereLight(0xffffff, 0x8890a0, 1.6));
 const sun = new THREE.DirectionalLight(0xffffff, 1.6);
 sun.position.set(5, 10, 7);
 scene.add(sun);
-const grid = new THREE.GridHelper(20, 20, 0xa3a9b5, 0xc5cad3);
+
+// Grille infinie : un carreau = 1 cm, une ligne plus marquée tous les 10 cm, qui s'estompe au loin
+const grid = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  uniforms: { uMinor: { value: new THREE.Color(0x3d414c) }, uMajor: { value: new THREE.Color(0x596070) }, uFade: { value: 50 }, uCenter: { value: new V3() } },
+  vertexShader: 'varying vec3 vPos; void main() { vec4 w = modelMatrix * vec4(position, 1.0); vPos = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+  fragmentShader: `varying vec3 vPos; uniform vec3 uMinor; uniform vec3 uMajor; uniform float uFade; uniform vec3 uCenter;
+    float line(float size) { vec2 c = vPos.xz / size; vec2 g = abs(fract(c - 0.5) - 0.5) / fwidth(c); return 1.0 - min(min(g.x, g.y), 1.0); }
+    void main() {
+      float fade = 1.0 - smoothstep(uFade * 0.3, uFade, distance(uCenter.xz, vPos.xz));
+      float minor = line(1.0), major = line(10.0);
+      float a = max(minor * 0.8, major) * fade;
+      if (a < 0.01) discard;
+      gl_FragColor = vec4(mix(uMinor, uMajor, major), a);
+      #include <colorspace_fragment>
+    }`,
+}));
+grid.scale.setScalar(1e5);
 grid.position.y = -0.005; // juste sous les faces posées au sol
+grid.renderOrder = -1;
 scene.add(grid);
+
+// Axes infinis : en couleur côté positif, en gris côté négatif
 const axis = (to, color) => new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(), to]), new THREE.LineBasicMaterial({ color }));
-scene.add(axis(new V3(10, 0, 0), 0xd94040), axis(new V3(0, 0, 10), 0x3a6fd9), axis(new V3(0, 5, 0), 0x2fa84f));
+const FAR = 1e5;
+scene.add(axis(new V3(FAR, 0, 0), 0xd94040), axis(new V3(0, 0, FAR), 0x3a6fd9), axis(new V3(0, FAR, 0), 0x2fa84f));
+scene.add(axis(new V3(-FAR, 0, 0), 0x6b7080), axis(new V3(0, 0, -FAR), 0x6b7080));
 
 const orbit = new OrbitControls(camera, canvas);
 orbit.enableDamping = true;
 orbit.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }; // clic droit = tourner, clic molette = se déplacer
+
+// Vue de départ d'un nouveau projet
+function resetView() {
+  camera.position.set(-7.29, 5.02, 7.75);
+  orbit.target.set(7.08, 0, 3.18);
+  orbit.update();
+}
+resetView();
 
 new ResizeObserver(() => {
   const { clientWidth: w, clientHeight: h } = view;
@@ -65,6 +96,9 @@ function moveCamera(dt) {
 renderer.setAnimationLoop(() => {
   moveCamera(Math.min(clock.getDelta(), 0.1));
   if (orbit.update() && lastMouse) onMove(lastMouse);
+  const dist = camera.position.distanceTo(orbit.target);
+  grid.material.uniforms.uFade.value = Math.max(40, dist * 6);
+  grid.material.uniforms.uCenter.value.copy(orbit.target);
   renderer.render(scene, camera);
 });
 
@@ -212,10 +246,10 @@ function compact() {
 }
 
 // ---------- Affichage ----------
-const faceMat = new THREE.MeshStandardMaterial({ color: 0xd8d2c4, side: THREE.DoubleSide, roughness: 0.85, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+const faceMat = new THREE.MeshStandardMaterial({ color: 0xc9c1af, side: THREE.DoubleSide, roughness: 0.85, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
 const hotFaceMat = faceMat.clone();
-hotFaceMat.color.set(0x9db9f5);
-const edgeMat = new THREE.LineBasicMaterial({ color: 0x1b1d22 });
+hotFaceMat.color.set(0x7fa0e6);
+const edgeMat = new THREE.LineBasicMaterial({ color: 0x14161b });
 const drawing = new THREE.Group();
 scene.add(drawing);
 let hotFaces = new Set(); // faces surlignées (Épaissir, Déplacer)
@@ -234,7 +268,7 @@ function rebuild(m = model) {
   if (pts.length) drawing.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), edgeMat));
 }
 
-const preview = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(), new V3()]), new THREE.LineBasicMaterial({ color: 0x1b1d22 }));
+const preview = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(), new V3()]), new THREE.LineBasicMaterial({ color: 0xe4e6eb }));
 preview.visible = false;
 scene.add(preview);
 // Pastilles des points stratégiques (dessinées par-dessus la vue 3D)
@@ -424,7 +458,7 @@ function pencilMove(ev) {
   preview.visible = !!last;
   if (!last) return label(null);
   preview.geometry.setFromPoints([last, hover.p]);
-  preview.material.color.setHex(AXIS_COLORS[hover.axis] ?? 0x1b1d22);
+  preview.material.color.setHex(AXIS_COLORS[hover.axis] ?? 0xe4e6eb);
   label(last.clone().lerp(hover.p, 0.5), show(last.distanceTo(hover.p)));
 }
 
@@ -539,7 +573,7 @@ function moveMove(ev) {
   rebuild(translated(model, move.pc.verts, move.delta));
   preview.visible = true;
   preview.geometry.setFromPoints([move.base, hover.p]);
-  preview.material.color.setHex(AXIS_COLORS[hover.axis] ?? 0x1b1d22);
+  preview.material.color.setHex(AXIS_COLORS[hover.axis] ?? 0xe4e6eb);
   label(move.base.clone().lerp(hover.p, 0.5), show(move.delta.length()));
 }
 
@@ -594,7 +628,10 @@ function applyTyped() {
 }
 
 let down = null;
-canvas.addEventListener('pointerdown', (e) => (down = e.button === 0 ? [e.clientX, e.clientY] : null));
+canvas.addEventListener('pointerdown', (e) => {
+  if (document.querySelector('.menu.open')) { closeMenus(); down = null; return; } // ce clic sert juste à fermer le menu
+  down = e.button === 0 ? [e.clientX, e.clientY] : null;
+});
 canvas.addEventListener('pointermove', (e) => { lastMouse = { clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey }; onMove(lastMouse); });
 canvas.addEventListener('pointerleave', () => { lastMouse = null; $('#cursor').hidden = true; });
 canvas.addEventListener('pointerup', (e) => {
@@ -607,8 +644,60 @@ canvas.addEventListener('pointerup', (e) => {
 canvas.addEventListener('dblclick', () => tool === 'pencil' && stopChain());
 document.querySelectorAll('[data-tool]').forEach((b) => (b.onclick = () => setTool(b.dataset.tool)));
 
-// ---------- Exporter en STL ----------
-$('#btn-export').onclick = async () => {
+// ---------- Fichier ----------
+let filePath = null; // fichier du projet ouvert (null : pas encore enregistré)
+let dirty = false; // modifications non enregistrées
+function updateTitle() {
+  const name = filePath ? filePath.split(/[\\/]/).pop() : 'Sans titre';
+  document.title = `${dirty ? '• ' : ''}${name} – Modeleur 3D`;
+}
+const confirmLoss = () => !dirty || confirm("Le projet actuel n'est pas enregistré. Continuer quand même ?");
+
+function newProject() {
+  if (!confirmLoss()) return;
+  stopChain(); cancelPush(); cancelMove();
+  history.length = 0;
+  step = -1;
+  restore(JSON.stringify({ v: [], e: [], f: [] }));
+  commit();
+  filePath = null;
+  dirty = false;
+  updateTitle();
+  resetView();
+}
+
+async function openProject() {
+  if (!confirmLoss()) return;
+  const res = await api.openFile();
+  if (!res) return;
+  let data;
+  try { data = JSON.parse(res.data); } catch { return toast("Ce fichier n'est pas un projet Modeleur 3D"); }
+  if (data.format !== 'modeleur3d' || data.version !== 2) return toast("Ce fichier n'est pas un projet Modeleur 3D compatible");
+  stopChain(); cancelPush(); cancelMove();
+  history.length = 0;
+  step = -1;
+  restore(JSON.stringify(data.model));
+  commit();
+  filePath = res.path;
+  dirty = false;
+  updateTitle();
+}
+
+async function saveProject(askWhere) {
+  const p = await api.saveFile({
+    path: askWhere ? null : filePath,
+    name: filePath ? filePath.split(/[\\/]/).pop() : 'projet.m3d',
+    filters: [{ name: 'Projet Modeleur 3D', extensions: ['m3d'] }],
+    data: JSON.stringify({ format: 'modeleur3d', version: 2, model }),
+  });
+  if (!p) return;
+  filePath = p;
+  dirty = false;
+  updateTitle();
+  toast('Projet enregistré');
+}
+
+async function exportSTL() {
   const geos = model.f.map((loop) => faceGeometry(loop, model)).filter(Boolean);
   if (!geos.length) return toast("Rien à exporter : dessine d'abord une face");
   const g = new THREE.Group();
@@ -617,14 +706,32 @@ $('#btn-export').onclick = async () => {
   g.scale.setScalar(10); // le fichier STL est en millimètres
   g.updateMatrixWorld(true);
   const data = new STLExporter().parse(g, { binary: true }).buffer;
-  const p = await api.saveFile({ name: 'modele.stl', filters: [{ name: 'STL (impression 3D)', extensions: ['stl'] }], data });
+  const name = (filePath ? filePath.split(/[\\/]/).pop().replace(/\.m3d$/i, '') : 'modele') + '.stl';
+  const p = await api.saveFile({ name, filters: [{ name: 'STL (impression 3D)', extensions: ['stl'] }], data });
   if (p) toast('Exporté : ' + p);
+}
+
+// ---------- Menus ----------
+const COMMANDS = {
+  new: newProject,
+  window: () => api.newWindow(),
+  open: openProject,
+  save: () => saveProject(false),
+  saveas: () => saveProject(true),
+  export: exportSTL,
+  undo: () => undo(),
+  redo: () => redo(),
 };
+const menus = [...document.querySelectorAll('.menu')];
+const closeMenus = () => menus.forEach((m) => m.classList.remove('open'));
+menus.forEach((m) => {
+  m.firstElementChild.onclick = (e) => { e.stopPropagation(); const was = m.classList.contains('open'); closeMenus(); m.classList.toggle('open', !was); };
+  m.onmouseenter = () => { if (menus.some((x) => x.classList.contains('open'))) { closeMenus(); m.classList.add('open'); } };
+});
+document.querySelectorAll('[data-cmd]').forEach((b) => (b.onclick = () => { closeMenus(); COMMANDS[b.dataset.cmd](); }));
+addEventListener('click', (e) => { if (!e.target.closest('.dropdown label, .dropdown input')) closeMenus(); });
 
 // ---------- Paramètres ----------
-const settings = $('#settings');
-$('#btn-settings').onclick = (e) => { e.stopPropagation(); settings.hidden = !settings.hidden; };
-addEventListener('click', (e) => { if (!settings.contains(e.target)) settings.hidden = true; });
 function setUnit(u) {
   unit = u;
   try { localStorage.setItem('unite', u); } catch {}
@@ -640,6 +747,7 @@ let step = -1;
 function commit() {
   const snap = JSON.stringify(model);
   if (snap === history[step]) return;
+  if (step >= 0) { dirty = true; updateTitle(); }
   history.splice(step + 1, Infinity, snap);
   if (history.length > 200) history.shift();
   step = history.length - 1;
@@ -650,8 +758,8 @@ function restore(snap) {
   rebuild();
   if (lastMouse) onMove(lastMouse);
 }
-const undo = () => { stopChain(); cancelPush(); cancelMove(); if (step > 0) restore(history[--step]); };
-const redo = () => step < history.length - 1 && restore(history[++step]);
+const undo = () => { stopChain(); cancelPush(); cancelMove(); if (step > 0) { restore(history[--step]); dirty = true; updateTitle(); } };
+const redo = () => { if (step < history.length - 1) { restore(history[++step]); dirty = true; updateTitle(); } };
 
 // ---------- Clavier ----------
 addEventListener('keydown', (e) => {
@@ -660,6 +768,9 @@ addEventListener('keydown', (e) => {
   if (k === 'shift' && lastMouse) return onMove({ ...lastMouse, shiftKey: (lastMouse.shiftKey = true) });
   if (e.ctrlKey && k === 'z') return e.preventDefault(), e.shiftKey ? redo() : undo();
   if (e.ctrlKey && k === 'y') return e.preventDefault(), redo();
+  if (e.ctrlKey && k === 's') return e.preventDefault(), saveProject(e.shiftKey);
+  if (e.ctrlKey && k === 'o') return e.preventDefault(), openProject();
+  if (e.ctrlKey && k === 'n') return e.preventDefault(), newProject();
   if (e.ctrlKey) return;
   const typing = (tool === 'pencil' && chain !== null) || (tool === 'push' && push) || (tool === 'move' && move);
   if (typing && /^[0-9]$/.test(e.key)) { typed += e.key; return lastMouse && onMove(lastMouse); }
