@@ -34,6 +34,8 @@ npm run dist    (fabrique l'installeur dans le dossier dist\)
 | Arrêter le trait | **Échap** ou double-clic |
 | Créer une face | Revenir cliquer sur un point déjà posé : le contour fermé se remplit (il doit être plat) |
 | Épaissir | Bouton ⬆ ou touche **P** : clic sur une face, bouge la souris, clic. Ou **tape l'épaisseur** puis **Entrée** |
+| Déplacer une pièce | Bouton ✥ ou touche **M** : survole la pièce, ses points s'affichent (vert : coins, turquoise : milieux, bleu : centres des faces). Clic sur un point, puis clic sur la destination (elle s'accroche aux points des autres pièces). Ou **tape une distance** puis **Entrée** |
+| Exporter pour l'impression 3D | Bouton ⬇ **Exporter STL** (fichier en mm, axe Z vers le haut) |
 | Unités | ⚙ **Paramètres** en haut à droite : millimètres (par défaut) ou centimètres |
 | Tourner la vue | Clic droit + glisser |
 | Déplacer la vue | Clic molette + glisser |
@@ -49,4 +51,4 @@ npm run dist    (fabrique l'installeur dans le dossier dist\)
 - `main.js` : la fenêtre Windows, les fichiers et les mises à jour automatiques
 - `preload.js` : le pont entre la fenêtre et Windows
 - `index.html` / `style.css` : l'interface
-- `renderer.js` : tout le moteur 3D (crayon, faces, épaissir, unités, aides de visée)
+- `renderer.js` : tout le moteur 3D (crayon, faces, épaissir, déplacer, export STL, unités, aides de visée)
