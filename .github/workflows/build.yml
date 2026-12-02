@@ -18,3 +18,7 @@ jobs:
       - run: npm run publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Rendre la version publique
+        run: gh release edit "v$((Get-Content package.json | ConvertFrom-Json).version)" --draft=false --latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
