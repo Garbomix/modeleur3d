@@ -3,11 +3,9 @@ const { autoUpdater } = require('electron-updater');
 const fs = require('fs');
 const path = require('path');
 
-let win;
-
 function createWindow() {
-  win = new BrowserWindow({
-    width: 1400, height: 900, backgroundColor: '#1e1f24',
+  const win = new BrowserWindow({
+    width: 1400, height: 900, backgroundColor: '#2a2c33',
     icon: path.join(__dirname, 'icon.ico'),
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
@@ -15,32 +13,39 @@ function createWindow() {
   win.loadFile('index.html');
   win.webContents.on('did-finish-load', () => {
     win.webContents.send('version', app.getVersion());
-    if (app.isPackaged) autoUpdater.checkForUpdates().catch(() => {});
+    if (app.isPackaged && BrowserWindow.getAllWindows().length === 1) autoUpdater.checkForUpdates().catch(() => {});
   });
 }
 
 // --- Mises à jour : on demande avant de télécharger ---
+const sendAll = (info) => BrowserWindow.getAllWindows().forEach((w) => w.webContents.send('update', info));
 autoUpdater.autoDownload = false;
-autoUpdater.on('update-available', (i) => win.webContents.send('update', { state: 'available', version: i.version }));
-autoUpdater.on('download-progress', (p) => win.webContents.send('update', { state: 'progress', percent: Math.round(p.percent) }));
-autoUpdater.on('update-downloaded', () => win.webContents.send('update', { state: 'ready' }));
-autoUpdater.on('error', (e) => win.webContents.send('update', { state: 'error', message: String(e.message || e) }));
+autoUpdater.on('update-available', (i) => sendAll({ state: 'available', version: i.version }));
+autoUpdater.on('download-progress', (p) => sendAll({ state: 'progress', percent: Math.round(p.percent) }));
+autoUpdater.on('update-downloaded', () => sendAll({ state: 'ready' }));
+autoUpdater.on('error', (e) => sendAll({ state: 'error', message: String(e.message || e) }));
 ipcMain.on('update-download', () => autoUpdater.downloadUpdate());
 ipcMain.on('update-install', () => autoUpdater.quitAndInstall(true, true));
 
 // --- Fichiers ---
-ipcMain.handle('save-file', async (_e, { name, filters, data }) => {
-  const { canceled, filePath } = await dialog.showSaveDialog(win, { defaultPath: name, filters });
-  if (canceled) return null;
+// Avec un chemin : on réécrit ce fichier directement. Sans chemin : on demande où enregistrer.
+ipcMain.handle('save-file', async (e, { name, filters, data, path: target }) => {
+  let filePath = target;
+  if (!filePath) {
+    const res = await dialog.showSaveDialog(BrowserWindow.fromWebContents(e.sender), { defaultPath: name, filters });
+    if (res.canceled) return null;
+    filePath = res.filePath;
+  }
   fs.writeFileSync(filePath, typeof data === 'string' ? data : Buffer.from(data));
   return filePath;
 });
-ipcMain.handle('open-file', async () => {
-  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+ipcMain.handle('open-file', async (e) => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), {
     filters: [{ name: 'Projet Modeleur 3D', extensions: ['m3d'] }], properties: ['openFile'],
   });
-  return canceled ? null : fs.readFileSync(filePaths[0], 'utf8');
+  return canceled ? null : { path: filePaths[0], data: fs.readFileSync(filePaths[0], 'utf8') };
 });
+ipcMain.on('new-window', createWindow);
 
 app.whenReady().then(createWindow);
 app.on('window-all-closed', () => app.quit());
