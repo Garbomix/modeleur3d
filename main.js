@@ -8,6 +8,7 @@ let win;
 function createWindow() {
   win = new BrowserWindow({
     width: 1400, height: 900, backgroundColor: '#1e1f24',
+    icon: path.join(__dirname, 'icon.ico'),
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
   win.setMenuBarVisibility(false);

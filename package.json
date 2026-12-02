@@ -1,7 +1,7 @@
 {
   "name": "modeleur3d",
   "productName": "Modeleur 3D",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Logiciel de modélisation 3D",
   "main": "main.js",
   "scripts": {
@@ -29,10 +29,12 @@
       "preload.js",
       "index.html",
       "style.css",
-      "dist-renderer/**"
+      "dist-renderer/**",
+      "icon.ico"
     ],
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "icon": "icon.ico"
     },
     "nsis": {
       "oneClick": false,
