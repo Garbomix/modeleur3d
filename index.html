@@ -3,27 +3,53 @@
 <head>
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:">
-  <title>Modeleur 3D</title>
+  <title>Sans titre – Modeleur 3D</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header id="toolbar">
-    <div class="group">
-      <button data-tool="pencil" class="active" title="Crayon (L)">✏ Crayon</button>
-      <button data-tool="push" title="Épaissir une face (P)">⬆ Épaissir</button>
-      <button data-tool="move" title="Déplacer une pièce (M)">✥ Déplacer</button>
+  <header id="menubar">
+    <div class="menu">
+      <span>Fichier</span>
+      <div class="dropdown">
+        <button data-cmd="new">Nouveau<kbd>Ctrl+N</kbd></button>
+        <button data-cmd="window">Nouvelle fenêtre</button>
+        <hr>
+        <button data-cmd="open">Ouvrir…<kbd>Ctrl+O</kbd></button>
+        <button data-cmd="save">Enregistrer<kbd>Ctrl+S</kbd></button>
+        <button data-cmd="saveas">Enregistrer sous…<kbd>Ctrl+Maj+S</kbd></button>
+        <hr>
+        <button data-cmd="export">Exporter STL…</button>
+      </div>
     </div>
-    <div class="group right">
-      <div id="update" hidden><span id="update-text"></span><button id="update-btn"></button></div>
-      <button id="btn-export" title="Enregistrer le modèle pour l'impression 3D">⬇ Exporter STL</button>
-      <button id="btn-settings">⚙ Paramètres</button>
-      <div id="settings" hidden>
-        <h4>Unités</h4>
+    <div class="menu">
+      <span>Édition</span>
+      <div class="dropdown">
+        <button data-cmd="undo">Annuler<kbd>Ctrl+Z</kbd></button>
+        <button data-cmd="redo">Rétablir<kbd>Ctrl+Y</kbd></button>
+      </div>
+    </div>
+    <div class="menu">
+      <span>Paramètres</span>
+      <div class="dropdown">
+        <div class="section">Unités</div>
         <label><input type="radio" name="unit" value="mm"> Millimètres (mm)</label>
         <label><input type="radio" name="unit" value="cm"> Centimètres (cm)</label>
       </div>
     </div>
+    <div id="update" hidden><span id="update-text"></span><button id="update-btn"></button></div>
   </header>
+
+  <nav id="toolbar">
+    <button data-tool="pencil" title="Crayon (L)">
+      <svg viewBox="0 0 24 24"><path d="M3.5 20.5l1.2-4.8L16.2 4.2a1.5 1.5 0 0 1 2.1 0l1.5 1.5a1.5 1.5 0 0 1 0 2.1L8.3 19.3z" fill="#f2c94c" stroke="#3a3a3a" stroke-width="1.2" stroke-linejoin="round"/><path d="M3.5 20.5l1.2-4.8 3.6 3.6z" fill="#f6dfb3" stroke="#3a3a3a" stroke-width="1.2" stroke-linejoin="round"/><path d="M14.4 6l3.6 3.6" stroke="#3a3a3a" stroke-width="1.2"/><path d="M3.5 20.5l.5-2 1.5 1.5z" fill="#3a3a3a"/></svg>
+    </button>
+    <button data-tool="push" title="Épaissir (P)">
+      <svg viewBox="0 0 24 24"><path d="M3 15.5l9-4.5 9 4.5-9 4.5z" fill="#e3d6bd" stroke="#3a3a3a" stroke-width="1.2" stroke-linejoin="round"/><path d="M3 15.5v2.5l9 4.5 9-4.5v-2.5" fill="#b9a787" stroke="#3a3a3a" stroke-width="1.2" stroke-linejoin="round"/><path d="M12 14V2.5M8 6.5l4-4 4 4" fill="none" stroke="#d94040" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <button data-tool="move" title="Déplacer (M)">
+      <svg viewBox="0 0 24 24"><path d="M12 3.5v17M3.5 12h17" stroke="#d94040" stroke-width="2"/><path d="M12 1.5l-3.2 3.6h6.4zM12 22.5l-3.2-3.6h6.4zM1.5 12l3.6-3.2v6.4zM22.5 12l-3.6-3.2v6.4z" fill="#d94040"/></svg>
+    </button>
+  </nav>
 
   <main id="viewport">
     <div id="cursor" hidden><span id="cursor-label"></span></div>
