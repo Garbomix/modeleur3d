@@ -25,7 +25,7 @@ autoUpdater.on('download-progress', (p) => win.webContents.send('update', { stat
 autoUpdater.on('update-downloaded', () => win.webContents.send('update', { state: 'ready' }));
 autoUpdater.on('error', (e) => win.webContents.send('update', { state: 'error', message: String(e.message || e) }));
 ipcMain.on('update-download', () => autoUpdater.downloadUpdate());
-ipcMain.on('update-install', () => autoUpdater.quitAndInstall(true, true));
+ipcMain.on('update-install', () => autoUpdater.quitAndInstall());
 
 // --- Fichiers ---
 ipcMain.handle('save-file', async (_e, { name, filters, data }) => {
