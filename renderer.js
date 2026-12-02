@@ -30,7 +30,7 @@ scene.add(parts);
 
 const orbit = new OrbitControls(camera, renderer.domElement);
 orbit.enableDamping = true;
-orbit.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: null }; // clic molette = se déplacer
+orbit.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }; // clic droit = tourner, clic molette = se déplacer
 const gizmo = new TransformControls(camera, renderer.domElement);
 scene.add(gizmo.getHelper());
 gizmo.addEventListener('dragging-changed', (e) => { orbit.enabled = !e.value; if (!e.value) commit(); });
@@ -42,7 +42,24 @@ new ResizeObserver(() => {
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }).observe(view);
-renderer.setAnimationLoop(() => { orbit.update(); renderer.render(scene, camera); });
+// Déplacement au clavier : Z Q S D ou flèches
+const MOVE_KEYS = { z: [0, 1], arrowup: [0, 1], s: [0, -1], arrowdown: [0, -1], q: [-1, 0], arrowleft: [-1, 0], d: [1, 0], arrowright: [1, 0] };
+const held = new Set();
+addEventListener('keyup', (e) => held.delete(e.key.toLowerCase()));
+addEventListener('blur', () => held.clear());
+const clock = new THREE.Clock();
+function moveCamera(dt) {
+  let x = 0, y = 0;
+  for (const k of held) if (MOVE_KEYS[k]) { x += MOVE_KEYS[k][0]; y += MOVE_KEYS[k][1]; }
+  if (!x && !y) return;
+  const forward = new THREE.Vector3().subVectors(orbit.target, camera.position).setY(0).normalize();
+  const right = new THREE.Vector3().crossVectors(forward, camera.up);
+  const speed = Math.max(camera.position.distanceTo(orbit.target), 2) * 0.8 * dt;
+  const step = forward.multiplyScalar(y).add(right.multiplyScalar(x)).normalize().multiplyScalar(speed);
+  camera.position.add(step);
+  orbit.target.add(step);
+}
+renderer.setAnimationLoop(() => { moveCamera(Math.min(clock.getDelta(), 0.1)); orbit.update(); renderer.render(scene, camera); });
 
 // ---------- Objets ----------
 const SHAPES = {
@@ -335,6 +352,7 @@ addEventListener('keydown', (e) => {
   if (e.ctrlKey && k === 'd') return e.preventDefault(), duplicate();
   if (e.ctrlKey && k === 's') return e.preventDefault(), $('#btn-save').click();
   if (e.ctrlKey) return;
+  if (MOVE_KEYS[k]) return e.preventDefault(), held.add(k);
   if (k === 'w') setMode('translate');
   else if (k === 'e') setMode('rotate');
   else if (k === 'r') setMode('scale');
