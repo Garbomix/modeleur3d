@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
+import { Line2 } from 'three/examples/jsm/lines/Line2.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 
 const $ = (s) => document.querySelector(s);
 const api = window.api;
@@ -74,6 +77,8 @@ new ResizeObserver(() => {
   renderer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  previewHalo.material.resolution.set(w, h);
+  previewCore.material.resolution.set(w, h);
 }).observe(view);
 
 // Déplacement au clavier : Z Q S D ou flèches
@@ -104,7 +109,13 @@ renderer.setAnimationLoop(() => {
 
 // ---------- Modèle : points, traits, faces ----------
 // v : [x, y, z] · e : [a, b] (indices de points) · f : [a, b, c, …] (contour fermé)
-let model = { v: [], e: [], f: [] };
+let model = { v: [], e: [], f: [], h: [] }; // h : trous de chaque face (contours intérieurs)
+// Les anciens projets n'ont pas de trous : on complète
+function normalize(m) {
+  m.h ??= [];
+  while (m.h.length < m.f.length) m.h.push([]);
+  return m;
+}
 const P = (i, m = model) => new V3(...m.v[i]);
 
 function addVertex(p) {
@@ -121,19 +132,196 @@ function splitEdge(ei, p) {
   const m = addVertex(p);
   if (m === a || m === b) return m;
   model.e.splice(ei, 1, [a, m], [m, b]);
-  for (const loop of model.f) {
+  for (const loop of [...model.f, ...model.h.flat()]) {
     const k = loop.findIndex((v, i) => { const w = loop[(i + 1) % loop.length]; return (v === a && w === b) || (v === b && w === a); });
     if (k >= 0) loop.splice(k + 1, 0, m);
   }
   return m;
 }
 
-// Ajoute un trait ; renvoie true si ça ferme un contour et crée une face
+const EPS = 1e-4;
+
+// Position (0..1) de p sur le segment AB s'il est dessus (hors extrémités), sinon null
+function onSegment(p, A, B) {
+  const AB = B.clone().sub(A), L = AB.lengthSq();
+  if (L < 1e-12) return null;
+  const t = p.clone().sub(A).dot(AB) / L;
+  if (t <= 1e-6 || t >= 1 - 1e-6) return null;
+  return A.clone().addScaledVector(AB, t).distanceTo(p) < EPS ? t : null;
+}
+
+// Point où les segments AB et CD se croisent (hors extrémités), sinon null
+function crossing(A, B, C, D) {
+  const u = B.clone().sub(A), v = D.clone().sub(C), w = A.clone().sub(C);
+  const a = u.dot(u), b = u.dot(v), c = v.dot(v), d = u.dot(w), e = v.dot(w);
+  const den = a * c - b * b;
+  if (den < 1e-10 * a * c) return null; // parallèles
+  const t = (b * e - c * d) / den, s = (a * e - b * d) / den;
+  if (t <= 1e-6 || t >= 1 - 1e-6 || s <= 1e-6 || s >= 1 - 1e-6) return null;
+  const p = A.clone().addScaledVector(u, t);
+  return p.distanceTo(C.clone().addScaledVector(v, s)) < EPS ? { t, p } : null;
+}
+
+// Ajoute un trait de a à b. Il est coupé là où il croise d'autres traits ou passe sur des points,
+// puis les faces des plans touchés sont recalculées. Renvoie true si une nouvelle face est née.
 function addEdge(a, b) {
-  if (a === b || edgeIndex(a, b) >= 0) return false;
-  const path = shortestPath(b, a);
-  model.e.push([a, b]);
-  return !!path && path.length >= 3 && addFace(path);
+  if (a === b) return false;
+  for (const v of [a, b]) { // point posé au milieu d'un trait : on coupe ce trait
+    const ei = model.e.findIndex(([x, y]) => x !== v && y !== v && onSegment(P(v), P(x), P(y)) !== null);
+    if (ei >= 0) splitEdge(ei, P(v));
+  }
+  const A = P(a), B = P(b);
+  const cuts = [{ t: 0, v: a }, { t: 1, v: b }];
+  model.v.forEach((_, i) => {
+    if (i === a || i === b) return;
+    const t = onSegment(P(i), A, B);
+    if (t !== null) cuts.push({ t, v: i });
+  });
+  for (const [x, y] of [...model.e]) {
+    if (x === a || x === b || y === a || y === b) continue;
+    const hit = crossing(A, B, P(x), P(y));
+    if (hit) cuts.push({ t: hit.t, p: hit.p, x, y });
+  }
+  cuts.sort((p, q) => p.t - q.t);
+  const pts = [];
+  for (const c of cuts) {
+    const v = c.v ?? splitEdge(edgeIndex(c.x, c.y), c.p);
+    if (pts.at(-1) !== v) pts.push(v);
+  }
+  const added = [];
+  for (let k = 1; k < pts.length; k++) {
+    if (edgeIndex(pts[k - 1], pts[k]) >= 0) continue;
+    model.e.push([pts[k - 1], pts[k]]);
+    added.push([pts[k - 1], pts[k]]);
+  }
+  return remakeFaces(added);
+}
+
+// Repère (u, w) posé dans un plan de normale n
+function frame(n) {
+  const u = new V3().crossVectors(Math.abs(n.y) < 0.9 ? new V3(0, 1, 0) : new V3(1, 0, 0), n).normalize();
+  return { u, w: new V3().crossVectors(n, u) };
+}
+
+// Le point (2D) est-il à l'intérieur du polygone (2D) ?
+function insidePoly(pt, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a.y > pt.y) !== (b.y > pt.y) && pt.x < ((b.x - a.x) * (pt.y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
+// Plans qui contiennent le trait ab : ceux des faces qui le portent, et ceux qu'il forme avec ses traits voisins
+function planesOf(a, b) {
+  const A = P(a), B = P(b), dir = B.clone().sub(A).normalize(), out = [];
+  const add = (n) => {
+    if (n.lengthSq() < 1e-10) return;
+    n.normalize();
+    const d = n.dot(A);
+    if (Math.abs(n.dot(B) - d) > 1e-3) return;
+    if (!out.some((q) => Math.abs(Math.abs(q.n.dot(n)) - 1) < 1e-6 && Math.abs(q.d - Math.sign(q.n.dot(n)) * d) < 1e-3)) out.push({ n, d });
+  };
+  model.f.forEach((loop) => { const pl = planeOf(loop); if (pl && Math.abs(pl.n.dot(A) - pl.n.dot(pl.pts[0])) < 1e-3) add(pl.n.clone()); });
+  model.e.forEach(([x, y]) => {
+    const o = x === a || x === b ? y : y === a || y === b ? x : -1;
+    if (o >= 0 && o !== a && o !== b) add(new V3().crossVectors(dir, P(o).sub(A)));
+  });
+  return out;
+}
+
+// Toutes les zones fermées dessinées par les traits d'un plan, avec leurs trous
+function regionsIn(pl, on) {
+  const { u, w } = frame(pl.n);
+  let edges = model.e.filter(([x, y]) => on(x) && on(y));
+  for (;;) { // on enlève les traits « en l'air », qui ne ferment rien
+    const deg = new Map();
+    edges.forEach(([x, y]) => { deg.set(x, (deg.get(x) ?? 0) + 1); deg.set(y, (deg.get(y) ?? 0) + 1); });
+    const kept = edges.filter(([x, y]) => deg.get(x) > 1 && deg.get(y) > 1);
+    if (kept.length === edges.length) break;
+    edges = kept;
+  }
+  const xy = new Map();
+  const at = (i) => { if (!xy.has(i)) { const p = P(i); xy.set(i, new THREE.Vector2(p.dot(u), p.dot(w))); } return xy.get(i); };
+  const nb = new Map();
+  const link = (x, y) => (nb.get(x) ?? nb.set(x, []).get(x)).push(y);
+  edges.forEach(([x, y]) => { link(x, y); link(y, x); });
+  const ang = (i, j) => Math.atan2(at(j).y - at(i).y, at(j).x - at(i).x);
+  nb.forEach((list, i) => list.sort((p, q) => ang(i, p) - ang(i, q)));
+  // On fait le tour de chaque zone en tournant toujours au plus serré
+  const seen = new Set(), regions = [], outlines = [];
+  for (const [x, y] of edges) for (const [s, t] of [[x, y], [y, x]]) {
+    if (seen.has(s + '>' + t)) continue;
+    const loop = [];
+    let a = s, b = t;
+    while (!seen.has(a + '>' + b)) {
+      seen.add(a + '>' + b);
+      loop.push(a);
+      const list = nb.get(b), k = list.indexOf(a);
+      [a, b] = [b, list[(k - 1 + list.length) % list.length]];
+    }
+    const area = THREE.ShapeUtils.area(loop.map(at));
+    if (area > 1e-8) regions.push({ loop, area, holes: [] });
+    else if (area < -1e-8) outlines.push(loop);
+  }
+  // Le contour extérieur d'un groupe de traits posé dans une zone devient un trou de cette zone
+  for (const o of outlines) {
+    let best = null;
+    for (const r of regions) if (!r.loop.some((i) => o.includes(i)) && insidePoly(at(o[0]), r.loop.map(at)) && (!best || r.area < best.area)) best = r;
+    if (best) best.holes.push(o);
+  }
+  return { regions, at };
+}
+
+// Un point bien à l'intérieur d'une zone (centre de son plus grand triangle)
+function interiorPoint(r, at) {
+  const c = r.loop.map(at), hs = r.holes.map((h) => h.map(at));
+  const tris = THREE.ShapeUtils.triangulateShape(c, hs);
+  const all = [c, ...hs].flat();
+  let best = null, size = -1;
+  for (const [i, j, k] of tris) {
+    const A = all[i], B = all[j], C = all[k];
+    const s = Math.abs((B.x - A.x) * (C.y - A.y) - (C.x - A.x) * (B.y - A.y));
+    if (s > size) { size = s; best = new THREE.Vector2((A.x + B.x + C.x) / 3, (A.y + B.y + C.y) / 3); }
+  }
+  return best;
+}
+
+// Recalcule les faces des plans où l'on vient d'ajouter des traits :
+// une face coupée en deux donne deux faces, un contour qui se ferme donne une nouvelle face.
+function remakeFaces(added) {
+  const fresh = new Set(added.flatMap(([x, y]) => [x + '>' + y, y + '>' + x]));
+  const planes = [];
+  added.forEach(([a, b]) => planesOf(a, b).forEach((pl) => {
+    if (!planes.some((q) => Math.abs(Math.abs(q.n.dot(pl.n)) - 1) < 1e-6 && Math.abs(q.d - Math.sign(q.n.dot(pl.n)) * pl.d) < 1e-3)) planes.push(pl);
+  }));
+  let born = false;
+  for (const pl of planes) {
+    const on = (i) => Math.abs(pl.n.dot(P(i)) - pl.d) < 1e-3;
+    const { regions, at } = regionsIn(pl, on);
+    const old = model.f.flatMap((l, i) => (l.every(on) && planeOf(l) ? [i] : []));
+    const inOld = (pt) => old.find((i) => insidePoly(pt, model.f[i].map(at)) && !model.h[i].some((h) => insidePoly(pt, h.map(at))));
+    const made = [], replaced = new Set();
+    for (const r of regions) {
+      const pt = interiorPoint(r, at);
+      if (!pt) continue;
+      const src = inOld(pt);
+      const isNew = r.loop.some((v, k) => fresh.has(v + '>' + r.loop[(k + 1) % r.loop.length]));
+      if (src === undefined && !isNew) continue;
+      let loop = r.loop;
+      if (src !== undefined) {
+        replaced.add(src);
+        if (planeOf(loop).n.dot(planeOf(model.f[src]).n) < 0) loop = [...loop].reverse(); // même sens que la face d'origine
+      } else born = true;
+      made.push([loop, r.holes]);
+    }
+    if (!made.length) continue;
+    model.f = model.f.filter((_, i) => !replaced.has(i));
+    model.h = model.h.filter((_, i) => !replaced.has(i));
+    made.forEach(([l, h]) => { model.f.push(l); model.h.push(h); });
+  }
+  return born;
 }
 
 function shortestPath(from, to) {
@@ -177,14 +365,15 @@ function addFace(loop) {
   return true;
 }
 
-function faceGeometry(loop, m) {
+function faceGeometry(loop, m, holes = []) {
   const plane = planeOf(loop, m);
   if (!plane) return null;
   const { n, pts } = plane;
-  const u = new V3().crossVectors(Math.abs(n.y) < 0.9 ? new V3(0, 1, 0) : new V3(1, 0, 0), n).normalize();
-  const w = new V3().crossVectors(n, u);
-  const tris = THREE.ShapeUtils.triangulateShape(pts.map((p) => new THREE.Vector2(p.dot(u), p.dot(w))), []);
-  const g = new THREE.BufferGeometry().setFromPoints(pts);
+  const { u, w } = frame(n);
+  const hp = holes.map((h) => h.map((i) => P(i, m)));
+  const flat = (ps) => ps.map((p) => new THREE.Vector2(p.dot(u), p.dot(w)));
+  const tris = THREE.ShapeUtils.triangulateShape(flat(pts), hp.map(flat));
+  const g = new THREE.BufferGeometry().setFromPoints([...pts, ...hp.flat()]);
   g.setIndex(tris.flat());
   g.computeVertexNormals();
   return g;
@@ -192,15 +381,19 @@ function faceGeometry(loop, m) {
 
 // Épaissir : copie du modèle où la face fi est tirée de d le long de sa normale
 function extruded(src, fi, n, d) {
-  const m = JSON.parse(JSON.stringify(src));
-  const loop = m.f[fi];
-  const top = loop.map((i) => { const p = P(i, m).addScaledVector(n, d); m.v.push([p.x, p.y, p.z]); return m.v.length - 1; });
-  loop.forEach((a, k) => {
-    const b = loop[(k + 1) % loop.length], a2 = top[k], b2 = top[(k + 1) % loop.length];
-    m.e.push([a, a2], [a2, b2]);
-    m.f.push([a, b, b2, a2]);
+  const m = normalize(JSON.parse(JSON.stringify(src)));
+  const tops = [m.f[fi], ...m.h[fi]].map((loop) => {
+    const top = loop.map((i) => { const p = P(i, m).addScaledVector(n, d); m.v.push([p.x, p.y, p.z]); return m.v.length - 1; });
+    loop.forEach((a, k) => {
+      const b = loop[(k + 1) % loop.length], a2 = top[k], b2 = top[(k + 1) % loop.length];
+      m.e.push([a, a2], [a2, b2]);
+      m.f.push([a, b, b2, a2]);
+      m.h.push([]);
+    });
+    return top;
   });
-  m.f.push(top);
+  m.f.push(tops[0]);
+  m.h.push(tops.slice(1));
   return m;
 }
 
@@ -209,7 +402,7 @@ function pieceOf(vertex) {
   const parent = model.v.map((_, i) => i);
   const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   model.e.forEach(([a, b]) => (parent[find(a)] = find(b)));
-  model.f.forEach((f) => f.forEach((v) => (parent[find(v)] = find(f[0]))));
+  model.f.forEach((f, k) => [...f, ...(model.h[k] ?? []).flat()].forEach((v) => (parent[find(v)] = find(f[0]))));
   const id = find(vertex);
   const verts = new Set(model.v.flatMap((_, i) => (find(i) === id ? [i] : [])));
   const faces = new Set(model.f.flatMap((f, k) => (verts.has(f[0]) ? [k] : [])));
@@ -235,13 +428,14 @@ function translated(src, verts, d) {
 
 // Supprime les points qui ne servent plus et renumérote
 function compact() {
-  const used = new Set([...model.e.flat(), ...model.f.flat()]);
+  const used = new Set([...model.e.flat(), ...model.f.flat(), ...model.h.flat(2)]);
   if (chain !== null) used.add(chain);
   const map = new Map(), v = [];
   model.v.forEach((p, i) => { if (used.has(i)) { map.set(i, v.length); v.push(p); } });
   model.v = v;
   model.e = model.e.map((e) => e.map((i) => map.get(i)));
   model.f = model.f.map((f) => f.map((i) => map.get(i)));
+  model.h = model.h.map((hs) => hs.map((h) => h.map((i) => map.get(i))));
   if (chain !== null) chain = map.get(chain);
 }
 
@@ -258,7 +452,7 @@ function rebuild(m = model) {
   drawing.children.forEach((o) => o.geometry.dispose());
   drawing.clear();
   m.f.forEach((loop, i) => {
-    const g = faceGeometry(loop, m);
+    const g = faceGeometry(loop, m, m.h?.[i]);
     if (!g) return;
     const mesh = new THREE.Mesh(g, hotFaces.has(i) ? hotFaceMat : faceMat);
     mesh.userData.face = i;
@@ -268,9 +462,26 @@ function rebuild(m = model) {
   if (pts.length) drawing.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), edgeMat));
 }
 
-const preview = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(), new V3()]), new THREE.LineBasicMaterial({ color: 0xe4e6eb }));
+// Aperçu du trait en cours : un trait épais bordé de clair, visible sur le fond comme sur les faces
+function previewLine(color, linewidth, opacity, order) {
+  const l = new Line2(new LineGeometry().setPositions([0, 0, 0, 1, 0, 0]), new LineMaterial({ color, linewidth, transparent: true, opacity, depthWrite: false }));
+  l.renderOrder = order;
+  l.frustumCulled = false;
+  return l;
+}
+const previewHalo = previewLine(0xffffff, 6, 0.6, 1);
+const previewCore = previewLine(0x14161b, 2.5, 1, 2);
+const preview = new THREE.Group().add(previewHalo, previewCore);
 preview.visible = false;
 scene.add(preview);
+function setPreview(a, b, axis) {
+  for (const l of [previewHalo, previewCore]) {
+    l.geometry.dispose();
+    l.geometry = new LineGeometry().setPositions([a.x, a.y, a.z, b.x, b.y, b.z]);
+  }
+  previewCore.material.color.setHex(AXIS_COLORS[axis] ?? 0x14161b);
+  preview.visible = true;
+}
 // Pastilles des points stratégiques (dessinées par-dessus la vue 3D)
 const marksEl = Object.assign(document.createElement('div'), { id: 'marks' });
 view.append(marksEl);
@@ -335,18 +546,98 @@ function pointer(ev) {
 }
 const faceUnder = (skip) => ray.intersectObjects(drawing.children.filter((o) => o.isMesh && !skip?.has(o.userData.face)))[0];
 
+const WORLD_AXES = [{ axis: 'x', d: new V3(1, 0, 0) }, { axis: 'y', d: new V3(0, 1, 0) }, { axis: 'z', d: new V3(0, 0, 1) }];
+let axisLock = null; // axe bloqué avec Maj : { axis, d }
+
+// Paramètre t du point de la droite (o + t·d) le plus proche du rayon de la souris
+function lineParam(o, d) {
+  const { origin: O, direction: R } = ray.ray;
+  const w = o.clone().sub(O), b = d.dot(R), den = 1 - b * b;
+  return den < 1e-6 ? null : (b * R.dot(w) - d.dot(w)) / den;
+}
+
+// Directions qu'on peut suivre : les 3 axes, puis celles des traits existants (parallèle)
+function directions() {
+  const out = [...WORLD_AXES];
+  for (const [a, b] of model.e) {
+    const d = P(b).sub(P(a));
+    if (d.lengthSq() < 1e-9) continue;
+    d.normalize();
+    if (out.some((c) => Math.abs(c.d.dot(d)) > 0.9995)) continue;
+    out.push({ axis: 'par', d });
+    if (out.length > 40) break;
+  }
+  return out;
+}
+
+// Point sur l'une des directions partant de last, si la souris est près de cette direction à l'écran
+function onDirection(last, mx, my, skip, dirs, tol) {
+  let best = null;
+  for (const c of dirs) {
+    const t0 = lineParam(last, c.d);
+    if (t0 === null) continue;
+    const [x, y, z] = toScreen(last.clone().addScaledVector(c.d, t0));
+    const dist = Math.hypot(x - mx, y - my);
+    if (z >= 1 || dist >= tol) continue;
+    tol = dist;
+    best = { p: last.clone().addScaledVector(c.d, snapStep(t0)), type: 'free', axis: c.axis, d: c.d };
+  }
+  if (!best) return null;
+  // … et qui s'arrête pile au niveau d'un point existant
+  const [px, py] = toScreen(best.p);
+  for (let i = 0; i < model.v.length; i++) {
+    if (skip.has(i)) continue;
+    const t = P(i).sub(last).dot(best.d);
+    if (Math.abs(t) < 1e-6) continue;
+    const q = last.clone().addScaledVector(best.d, t);
+    const [x, y, z] = toScreen(q);
+    if (z < 1 && Math.hypot(x - px, y - py) < 10) return { ...best, p: q, aligned: true };
+  }
+  return best;
+}
+
+// Axe dont la direction à l'écran ressemble le plus au geste de la souris
+function axisUnderMouse(last, mx, my) {
+  const [lx, ly] = toScreen(last);
+  const m = new THREE.Vector2(mx - lx, my - ly);
+  if (m.lengthSq() < 9) return null;
+  m.normalize();
+  let best = null, score = -1;
+  for (const c of WORLD_AXES) {
+    const [x, y] = toScreen(last.clone().add(c.d));
+    const s = new THREE.Vector2(x - lx, y - ly);
+    if (s.lengthSq() < 1e-6) continue;
+    const k = Math.abs(s.normalize().dot(m));
+    if (k > score) { score = k; best = c; }
+  }
+  return best;
+}
+
 // Point visé par la souris, avec aimantation. last : point de départ ; skip : points (et faces) à ignorer
 function computeHover(ev, last = chain !== null ? P(chain) : null, skip = new Set(chain !== null ? [chain] : []), skipFaces = null) {
   const [mx, my] = pointer(ev);
   const snapped = nearestVertex(mx, my, 12, skip) ?? nearestEdge(mx, my, 8, skip);
+
+  // Maj : on bloque l'axe suivi, ou celui qui va dans le sens de la souris
+  if (ev.shiftKey && last) {
+    axisLock ??= hover?.d ? { axis: hover.axis, d: hover.d } : axisUnderMouse(last, mx, my);
+    if (axisLock) {
+      const { axis, d } = axisLock;
+      if (snapped) return { p: last.clone().addScaledVector(d, snapped.p.clone().sub(last).dot(d)), type: 'free', axis, d, aligned: true, locked: true };
+      const h = onDirection(last, mx, my, skip, [axisLock], Infinity);
+      if (h) return { ...h, locked: true };
+    }
+  } else axisLock = null;
+
   if (snapped) return snapped;
 
-  // Maj : trait vertical
-  if (ev.shiftKey && last) {
-    const n = camera.getWorldDirection(new V3()).setY(0);
-    if (n.lengthSq() < 1e-6) n.set(0, 0, 1);
-    const hit = ray.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(n.normalize(), last), new V3());
-    if (hit) return { p: new V3(last.x, last.y + snapStep(hit.y - last.y), last.z), type: 'free', axis: 'y' };
+  // Le long d'un axe (rouge, vert, bleu) ou parallèle à un trait existant
+  if (last) {
+    const [lx, ly] = toScreen(last);
+    if (Math.hypot(mx - lx, my - ly) > 6) {
+      const h = onDirection(last, mx, my, skip, directions(), 10);
+      if (h) return h;
+    }
   }
 
   const face = faceUnder(skipFaces);
@@ -365,36 +656,7 @@ function computeHover(ev, last = chain !== null ? P(chain) : null, skip = new Se
     const [x, y, z] = toScreen(q);
     if (z < 1 && Math.hypot(x - mx, y - my) < 10) return { p: q, type: 'align' };
   }
-  if (!last) return { p: hit, type: 'free' };
-
-  // Sur un axe (rouge / bleu) ou parallèle à un trait existant
-  const dir = new V3(hit.x - last.x, 0, hit.z - last.z);
-  if (dir.lengthSq() < 1e-9) return { p: hit, type: 'free' };
-  let lock = null;
-  if (Math.abs(dir.z) <= Math.abs(dir.x) * 0.09) lock = { d: new V3(1, 0, 0), axis: 'x' };
-  else if (Math.abs(dir.x) <= Math.abs(dir.z) * 0.09) lock = { d: new V3(0, 0, 1), axis: 'z' };
-  else {
-    for (const [a, b] of model.e) {
-      const d = P(b).sub(P(a)).setY(0);
-      if (d.lengthSq() < 1e-9) continue;
-      d.normalize();
-      if (Math.abs(dir.dot(d)) / dir.length() > Math.cos(THREE.MathUtils.degToRad(3))) { lock = { d, axis: 'par' }; break; }
-    }
-  }
-  if (!lock) return { p: hit, type: 'free' };
-  const p = last.clone().addScaledVector(lock.d, snapStep(dir.dot(lock.d)));
-
-  // … et qui s'arrête pile à l'aplomb d'un point existant
-  const [px, py] = toScreen(p);
-  for (let i = 0; i < model.v.length; i++) {
-    if (skip.has(i)) continue;
-    const t = new V3(model.v[i][0] - last.x, 0, model.v[i][2] - last.z).dot(lock.d);
-    if (Math.abs(t) < 1e-6) continue;
-    const q = last.clone().addScaledVector(lock.d, t);
-    const [x, y, z] = toScreen(q);
-    if (z < 1 && Math.hypot(x - px, y - py) < 10) return { p: q, type: 'free', axis: lock.axis, aligned: true };
-  }
-  return { p, type: 'free', axis: lock.axis };
+  return { p: hit, type: 'free' };
 }
 
 // ---------- Outils ----------
@@ -408,8 +670,9 @@ let typed = ''; // longueur tapée au clavier
 let lastMouse = null;
 
 const HINTS = {
-  pencil: 'Clic : poser un point · Tape une longueur puis Entrée pour un trait exact · Maj : trait vertical · Échap : arrêter · Revenir sur le 1er point crée une face',
+  pencil: "Clic : poser un point · Suis un axe (rouge, vert, bleu) pour tracer droit · Maj : bloquer l'axe · Tape une longueur puis Entrée · Échap : arrêter · Un contour fermé crée une face",
   push: "Clic sur une face, bouge la souris, puis clic · Ou tape l'épaisseur puis Entrée · Échap : annuler",
+  rotate: "Clic sur une pièce : pivot (sur une face, on tourne dans le plan de la face) · 2e clic : direction de départ · 3e clic : angle (aimanté tous les 15°) · Ou tape un angle puis Entrée · Échap : annuler",
   move: 'Clic sur un point de la pièce, puis clic sur la destination · Ou tape une distance puis Entrée · Échap : annuler',
 };
 
@@ -417,6 +680,7 @@ function setTool(t) {
   stopChain();
   cancelPush();
   cancelMove();
+  cancelRotate();
   tool = t;
   document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === t));
   view.classList.toggle('pencil', t === 'pencil');
@@ -431,12 +695,13 @@ function label(at, text) {
   if (!at) return;
   const [x, y] = toScreen(at);
   Object.assign(meas.style, { left: x + 'px', top: y + 'px' });
-  meas.textContent = typed ? `${typed} ${unit} ⏎` : text;
+  meas.textContent = typed ? `${typed}${tool === 'rotate' ? '°' : ' ' + unit} ⏎` : text;
 }
 
 function onMove(ev) {
   if (tool === 'pencil') pencilMove(ev);
   else if (tool === 'push') pushMove(ev);
+  else if (tool === 'rotate') rotateMove(ev);
   else moveMove(ev);
 }
 
@@ -448,17 +713,15 @@ function showCursor(h) {
   const [x, y] = toScreen(h.p);
   const [text, color] = info;
   Object.assign(cur.style, { left: x + 'px', top: y + 'px', borderColor: color });
-  $('#cursor-label').textContent = h.aligned ? text + ' · aligné' : text;
+  $('#cursor-label').textContent = text + (h.locked ? ' · bloqué' : '') + (h.aligned ? ' · aligné' : '');
 }
 
 function pencilMove(ev) {
   hover = computeHover(ev);
   showCursor(hover);
   const last = chain !== null && hover ? P(chain) : null;
-  preview.visible = !!last;
-  if (!last) return label(null);
-  preview.geometry.setFromPoints([last, hover.p]);
-  preview.material.color.setHex(AXIS_COLORS[hover.axis] ?? 0xe4e6eb);
+  if (!last) { preview.visible = false; return label(null); }
+  setPreview(last, hover.p, hover.axis);
   label(last.clone().lerp(hover.p, 0.5), show(last.distanceTo(hover.p)));
 }
 
@@ -571,9 +834,7 @@ function moveMove(ev) {
   move.delta = hover.p.clone().sub(move.base);
   showCursor(hover);
   rebuild(translated(model, move.pc.verts, move.delta));
-  preview.visible = true;
-  preview.geometry.setFromPoints([move.base, hover.p]);
-  preview.material.color.setHex(AXIS_COLORS[hover.axis] ?? 0xe4e6eb);
+  setPreview(move.base, hover.p, hover.axis);
   label(move.base.clone().lerp(hover.p, 0.5), show(move.delta.length()));
 }
 
@@ -611,10 +872,144 @@ function cancelMove() {
   rebuild();
 }
 
+// ---------- Pivoter ----------
+let rot = null; // rotation en cours : { pc, pivot, n, ref, v, angle }
+let rotGrab = null; // pivot visé avant le premier clic
+const protractor = new THREE.Group(); // rapporteur dessiné autour du pivot
+{
+  const ring = [], ticks = [];
+  for (let k = 0; k <= 72; k++) ring.push(new V3(Math.cos((k / 72) * Math.PI * 2), Math.sin((k / 72) * Math.PI * 2), 0));
+  for (let k = 0; k < 24; k++) {
+    const a = (k / 24) * Math.PI * 2, r = k % 6 ? 0.88 : 0.75;
+    ticks.push(new V3(Math.cos(a) * r, Math.sin(a) * r, 0), new V3(Math.cos(a), Math.sin(a), 0));
+  }
+  const mat = new THREE.LineBasicMaterial({ color: 0x4f8cff, depthTest: false, transparent: true });
+  protractor.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(ring), mat), new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(ticks), mat));
+  protractor.children.forEach((c) => (c.renderOrder = 3));
+}
+protractor.visible = false;
+scene.add(protractor);
+const refLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(), new V3(1, 0, 0)]), new THREE.LineBasicMaterial({ color: 0x4f8cff, depthTest: false, transparent: true }));
+refLine.renderOrder = 3;
+refLine.visible = false;
+scene.add(refLine);
+
+function showProtractor(pivot, n) {
+  protractor.visible = !!pivot;
+  if (!pivot) return;
+  protractor.position.copy(pivot);
+  protractor.quaternion.setFromUnitVectors(new V3(0, 0, 1), n);
+  protractor.scale.setScalar(camera.position.distanceTo(pivot) * 0.08);
+}
+
+// Axe de rotation : la normale de la face visée (calée sur un axe si elle en est proche), sinon la verticale
+function rotAxis(f) {
+  if (!f) return new V3(0, 1, 0);
+  const n = planeOf(model.f[f.object.userData.face]).n.clone();
+  const near = WORLD_AXES.find((c) => Math.abs(c.d.dot(n)) > Math.cos(THREE.MathUtils.degToRad(8)));
+  return near ? near.d.clone() : n;
+}
+
+// Copie du modèle où les points verts tournent de deg degrés autour de l'axe (pivot, n)
+function rotated(src, verts, pivot, n, deg) {
+  const m = JSON.parse(JSON.stringify(src));
+  const q = new THREE.Quaternion().setFromAxisAngle(n, THREE.MathUtils.degToRad(deg));
+  verts.forEach((i) => { const p = P(i, m).sub(pivot).applyQuaternion(q).add(pivot); m.v[i] = [p.x, p.y, p.z]; });
+  return m;
+}
+
+function rotateMove(ev) {
+  if (!rot) {
+    const [mx, my] = pointer(ev);
+    const f = faceUnder();
+    const e = nearestEdge(mx, my, 10);
+    const v = f ? model.f[f.object.userData.face][0] : e ? model.e[e.index][0] : nearestVertex(mx, my, 12)?.index;
+    const pc = v !== undefined ? pieceOf(v) : null;
+    const pts = pc ? keyPoints(pc) : [];
+    let best = null, tol = 14;
+    for (const k of pts) {
+      const [x, y, z] = toScreen(k.p);
+      const d = Math.hypot(x - mx, y - my);
+      if (z < 1 && d < tol) { tol = d; best = k; }
+    }
+    const pivot = best ? best.p : f ? f.point.clone() : null;
+    rotGrab = pc && pivot ? { pc, pivot, n: rotAxis(f) } : null;
+    showMarkers(pts);
+    showCursor(best ?? (f ? { p: f.point, type: 'face' } : null));
+    showProtractor(rotGrab?.pivot, rotGrab?.n);
+    const faces = pc ? pc.faces : new Set();
+    if ([...faces].join() !== [...hotFaces].join()) { hotFaces = faces; rebuild(); }
+    return;
+  }
+  pointer(ev);
+  const hit = ray.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(rot.n, rot.pivot), new V3());
+  if (!hit || hit.distanceToSquared(rot.pivot) < 1e-12) return;
+  rot.v = hit.sub(rot.pivot);
+  const tip = rot.pivot.clone().addScaledVector(rot.v.clone().normalize(), protractor.scale.x * 1.3);
+  setPreview(rot.pivot, tip, null);
+  if (!rot.ref) return label(tip, 'Clic : direction de départ');
+  let a = THREE.MathUtils.radToDeg(Math.atan2(rot.n.dot(new V3().crossVectors(rot.ref, rot.v)), rot.ref.dot(rot.v)));
+  const k15 = Math.round(a / 15) * 15;
+  a = Math.abs(a - k15) <= 3 ? k15 : Math.round(a); // aimanté tous les 15°
+  rot.angle = a;
+  rebuild(rotated(model, rot.pc.verts, rot.pivot, rot.n, a));
+  label(tip, `${a}°`);
+}
+
+function rotateClick() {
+  if (!rot) {
+    if (!rotGrab) return;
+    rot = { ...rotGrab, ref: null, v: null, angle: 0 };
+    hotFaces = new Set();
+    showMarkers([]);
+    $('#cursor').hidden = true;
+    rebuild();
+    return;
+  }
+  if (!rot.ref) {
+    if (!rot.v) return;
+    rot.ref = rot.v.clone().normalize();
+    refLine.geometry.setFromPoints([rot.pivot, rot.pivot.clone().addScaledVector(rot.ref, protractor.scale.x * 1.3)]);
+    refLine.visible = true;
+    return;
+  }
+  finishRotate(rot.angle);
+}
+
+function endRotate() {
+  rot = null;
+  typed = '';
+  preview.visible = false;
+  refLine.visible = false;
+  protractor.visible = false;
+  label(null);
+}
+
+function finishRotate(deg) {
+  const { pc, pivot, n } = rot;
+  endRotate();
+  if (Math.abs(deg) > 1e-9) {
+    model = rotated(model, pc.verts, pivot, n, deg);
+    commit();
+  }
+  rebuild();
+  if (lastMouse) onMove(lastMouse);
+}
+
+function cancelRotate() {
+  typed = '';
+  rotGrab = null;
+  protractor.visible = false;
+  if (!rot) return;
+  endRotate();
+  rebuild();
+}
+
 // Longueur tapée au clavier + Entrée
 function applyTyped() {
   const len = parseFloat(typed.replace(',', '.')) / UNITS[unit].perCm;
   if (!(len > 0)) { typed = ''; return lastMouse && onMove(lastMouse); }
+  if (tool === 'rotate' && rot?.ref) return finishRotate(parseFloat(typed.replace(',', '.')) * (Math.sign(rot.angle) || 1));
   if (tool === 'push' && push) return finishPush(len * (Math.sign(push.dist) || 1));
   if (tool === 'move' && move) {
     if (move.delta.lengthSq() < 1e-12) return toast('Bouge la souris dans la direction voulue, puis tape la distance');
@@ -639,6 +1034,7 @@ canvas.addEventListener('pointerup', (e) => {
   down = null;
   if (tool === 'pencil') pencilClick(e);
   else if (tool === 'push') pushClick(e);
+  else if (tool === 'rotate') rotateClick();
   else moveClick();
 });
 canvas.addEventListener('dblclick', () => tool === 'pencil' && stopChain());
@@ -655,7 +1051,7 @@ const confirmLoss = () => !dirty || confirm("Le projet actuel n'est pas enregist
 
 function newProject() {
   if (!confirmLoss()) return;
-  stopChain(); cancelPush(); cancelMove();
+  stopChain(); cancelPush(); cancelMove(); cancelRotate();
   history.length = 0;
   step = -1;
   restore(JSON.stringify({ v: [], e: [], f: [] }));
@@ -673,7 +1069,7 @@ async function openProject() {
   let data;
   try { data = JSON.parse(res.data); } catch { return toast("Ce fichier n'est pas un projet Modeleur 3D"); }
   if (data.format !== 'modeleur3d' || data.version !== 2) return toast("Ce fichier n'est pas un projet Modeleur 3D compatible");
-  stopChain(); cancelPush(); cancelMove();
+  stopChain(); cancelPush(); cancelMove(); cancelRotate();
   history.length = 0;
   step = -1;
   restore(JSON.stringify(data.model));
@@ -698,7 +1094,7 @@ async function saveProject(askWhere) {
 }
 
 async function exportSTL() {
-  const geos = model.f.map((loop) => faceGeometry(loop, model)).filter(Boolean);
+  const geos = model.f.map((loop, i) => faceGeometry(loop, model, model.h[i])).filter(Boolean);
   if (!geos.length) return toast("Rien à exporter : dessine d'abord une face");
   const g = new THREE.Group();
   geos.forEach((geo) => g.add(new THREE.Mesh(geo)));
@@ -754,11 +1150,11 @@ function commit() {
 }
 function restore(snap) {
   chain = null;
-  model = JSON.parse(snap);
+  model = normalize(JSON.parse(snap));
   rebuild();
   if (lastMouse) onMove(lastMouse);
 }
-const undo = () => { stopChain(); cancelPush(); cancelMove(); if (step > 0) { restore(history[--step]); dirty = true; updateTitle(); } };
+const undo = () => { stopChain(); cancelPush(); cancelMove(); cancelRotate(); if (step > 0) { restore(history[--step]); dirty = true; updateTitle(); } };
 const redo = () => { if (step < history.length - 1) { restore(history[++step]); dirty = true; updateTitle(); } };
 
 // ---------- Clavier ----------
@@ -772,7 +1168,7 @@ addEventListener('keydown', (e) => {
   if (e.ctrlKey && k === 'o') return e.preventDefault(), openProject();
   if (e.ctrlKey && k === 'n') return e.preventDefault(), newProject();
   if (e.ctrlKey) return;
-  const typing = (tool === 'pencil' && chain !== null) || (tool === 'push' && push) || (tool === 'move' && move);
+  const typing = (tool === 'pencil' && chain !== null) || (tool === 'push' && push) || (tool === 'move' && move) || (tool === 'rotate' && rot?.ref);
   if (typing && /^[0-9]$/.test(e.key)) { typed += e.key; return lastMouse && onMove(lastMouse); }
   if (typing && (e.key === ',' || e.key === '.') && !/[,.]/.test(typed)) { typed += ','; return lastMouse && onMove(lastMouse); }
   if (typed && k === 'backspace') { typed = typed.slice(0, -1); return lastMouse && onMove(lastMouse); }
@@ -781,9 +1177,10 @@ addEventListener('keydown', (e) => {
   if (k === 'l') setTool('pencil');
   else if (k === 'p') setTool('push');
   else if (k === 'm') setTool('move');
+  else if (k === 'r') setTool('rotate');
   else if (k === 'escape') {
     if (typed) { typed = ''; if (lastMouse) onMove(lastMouse); }
-    else { stopChain(); cancelPush(); cancelMove(); }
+    else { stopChain(); cancelPush(); cancelMove(); cancelRotate(); }
   }
 });
 addEventListener('keyup', (e) => {
