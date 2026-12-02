@@ -1,4 +1,4 @@
-# Fabrique l'installeur Windows et le publie dans "Releases" à chaque modification envoyée sur GitHub.
+# Fabrique l'installeur Windows et le publie dans "Releases" quand le numéro de version change.
 name: Fabriquer l'installeur
 on:
   push:
@@ -6,15 +6,37 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+concurrency: release
 jobs:
   build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Vérifier si cette version existe déjà
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v="v$(node -p "require('./package.json').version")"
+          echo "tag=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "$v" > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "La version $v est déjà publiée. Augmente \"version\" dans package.json pour en publier une nouvelle."
+          fi
       - uses: actions/setup-node@v4
+        if: steps.check.outputs.exists != 'true'
         with:
           node-version: 22
       - run: npm install
-      - run: npm run publish
+        if: steps.check.outputs.exists != 'true'
+      - run: npm run dist
+        if: steps.check.outputs.exists != 'true'
+      - name: Publier la version
+        if: steps.check.outputs.exists != 'true'
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v="${{ steps.check.outputs.tag }}"
+          gh release create "$v" dist/modeleur3d-Setup-*.exe dist/modeleur3d-Setup-*.blockmap dist/latest.yml --target "$GITHUB_SHA" --title "${v#v}" --notes "Version ${v#v}" --latest
