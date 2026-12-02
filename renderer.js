@@ -1,39 +1,41 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
-import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
-import { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js';
-import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
-import { Brush, Evaluator, ADDITION, SUBTRACTION, INTERSECTION } from 'three-bvh-csg';
 
 const $ = (s) => document.querySelector(s);
 const api = window.api;
-const DEG = Math.PI / 180;
+const V3 = THREE.Vector3;
+
+// ---------- Unités (en interne : 1 = 1 cm) ----------
+const UNITS = { mm: { perCm: 10, snap: 0.1 }, cm: { perCm: 1, snap: 0.5 } };
+let unit = 'mm';
+try { if (UNITS[localStorage.getItem('unite')]) unit = localStorage.getItem('unite'); } catch {}
+const show = (cm) => `${String(+(cm * UNITS[unit].perCm).toFixed(2)).replace('.', ',')} ${unit}`;
+const snapStep = (x) => Math.round(x / UNITS[unit].snap) * UNITS[unit].snap;
 
 // ---------- Scène ----------
 const view = $('#viewport');
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(devicePixelRatio);
-view.appendChild(renderer.domElement);
+view.prepend(renderer.domElement);
+const canvas = renderer.domElement;
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x2a2c33);
+scene.background = new THREE.Color(0xdfe3ea);
 const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
-camera.position.set(6, 5, 8);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x444455, 1.2));
-const sun = new THREE.DirectionalLight(0xffffff, 2);
+camera.position.set(8, 7, 10);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8890a0, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
 sun.position.set(5, 10, 7);
 scene.add(sun);
-scene.add(new THREE.GridHelper(20, 20, 0x5a5f6e, 0x3a3d47));
-const parts = new THREE.Group();
-scene.add(parts);
+const grid = new THREE.GridHelper(20, 20, 0xa3a9b5, 0xc5cad3);
+grid.position.y = -0.005; // juste sous les faces posées au sol
+scene.add(grid);
+const axis = (to, color) => new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(), to]), new THREE.LineBasicMaterial({ color }));
+scene.add(axis(new V3(10, 0, 0), 0xd94040), axis(new V3(0, 0, 10), 0x3a6fd9), axis(new V3(0, 5, 0), 0x2fa84f));
 
-const orbit = new OrbitControls(camera, renderer.domElement);
+const orbit = new OrbitControls(camera, canvas);
 orbit.enableDamping = true;
-const gizmo = new TransformControls(camera, renderer.domElement);
-scene.add(gizmo.getHelper());
-gizmo.addEventListener('dragging-changed', (e) => { orbit.enabled = !e.value; if (!e.value) commit(); });
-gizmo.addEventListener('objectChange', showProps);
+orbit.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }; // clic droit = tourner, clic molette = se déplacer
 
 new ResizeObserver(() => {
   const { clientWidth: w, clientHeight: h } = view;
@@ -41,309 +43,505 @@ new ResizeObserver(() => {
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }).observe(view);
-renderer.setAnimationLoop(() => { orbit.update(); renderer.render(scene, camera); });
 
-// ---------- Objets ----------
-const SHAPES = {
-  cube: ['Cube', () => new THREE.BoxGeometry(1, 1, 1)],
-  sphere: ['Sphère', () => new THREE.SphereGeometry(0.5, 48, 24)],
-  cylinder: ['Cylindre', () => new THREE.CylinderGeometry(0.5, 0.5, 1, 48)],
-  cone: ['Cône', () => new THREE.ConeGeometry(0.5, 1, 48)],
-  pyramid: ['Pyramide', () => new THREE.ConeGeometry(Math.SQRT1_2, 1, 4).rotateY(Math.PI / 4)],
-  torus: ['Tore', () => new THREE.TorusGeometry(0.4, 0.15, 24, 64).rotateX(Math.PI / 2)],
-};
-const COLORS = [0x4f8cff, 0xf2994a, 0x27ae60, 0xeb5757, 0x9b51e0, 0xf2c94c];
-let counter = 0;
-
-function makeMesh({ shape, geometry, name, color, hole = false, position, rotation, scale }) {
-  const geo = shape ? SHAPES[shape][1]() : new THREE.BufferGeometryLoader().parse(geometry);
-  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.05 }));
-  mesh.name = name;
-  mesh.userData = { shape, geo: geometry };
-  mesh.material.color.setHex(color);
-  setHole(mesh, hole);
-  if (position) mesh.position.fromArray(position);
-  if (rotation) mesh.rotation.fromArray(rotation);
-  if (scale) mesh.scale.fromArray(scale);
-  parts.add(mesh);
-  return mesh;
+// Déplacement au clavier : Z Q S D ou flèches
+const MOVE_KEYS = { z: [0, 1], arrowup: [0, 1], s: [0, -1], arrowdown: [0, -1], q: [-1, 0], arrowleft: [-1, 0], d: [1, 0], arrowright: [1, 0] };
+const held = new Set();
+addEventListener('blur', () => held.clear());
+const clock = new THREE.Clock();
+function moveCamera(dt) {
+  let x = 0, y = 0;
+  for (const k of held) if (MOVE_KEYS[k]) { x += MOVE_KEYS[k][0]; y += MOVE_KEYS[k][1]; }
+  if (!x && !y) return;
+  const forward = new V3().subVectors(orbit.target, camera.position).setY(0).normalize();
+  const right = new V3().crossVectors(forward, camera.up);
+  const speed = Math.max(camera.position.distanceTo(orbit.target), 2) * 0.8 * dt;
+  const step = forward.multiplyScalar(y).add(right.multiplyScalar(x)).normalize().multiplyScalar(speed);
+  camera.position.add(step);
+  orbit.target.add(step);
+  if (lastMouse) onMove(lastMouse);
 }
-
-function setHole(mesh, hole) {
-  mesh.userData.hole = hole;
-  Object.assign(mesh.material, { transparent: hole, opacity: hole ? 0.35 : 1, depthWrite: !hole });
-}
-
-function addShape(shape) {
-  const m = makeMesh({ shape, name: `${SHAPES[shape][0]} ${++counter}`, color: COLORS[counter % COLORS.length] });
-  ground(m);
-  select([m]);
-  commit();
-}
-
-function ground(m) {
-  m.updateMatrixWorld();
-  m.position.y -= new THREE.Box3().setFromObject(m).min.y;
-}
-
-function duplicate() {
-  if (!selected.length) return;
-  const copies = selected.map((m) => {
-    const c = makeMesh({ ...toData(m), name: `${m.name} (copie)` });
-    c.position.x += 1;
-    return c;
-  });
-  select(copies);
-  commit();
-}
-
-function remove() {
-  if (!selected.length) return;
-  selected.forEach((m) => { parts.remove(m); m.material.dispose(); });
-  select([]);
-  commit();
-}
-
-// ---------- Sélection ----------
-let selected = [];
-function select(list) {
-  selected.forEach((m) => m.material.emissive.setHex(0));
-  selected = list;
-  selected.forEach((m, i) => m.material.emissive.setHex(i === selected.length - 1 ? 0x1d3d7a : 0x10264d));
-  const primary = selected.at(-1);
-  primary ? gizmo.attach(primary) : gizmo.detach();
-  refreshList();
-  showProps();
-}
-
-const ray = new THREE.Raycaster();
-let down = null;
-renderer.domElement.addEventListener('pointerdown', (e) => (down = [e.clientX, e.clientY]));
-renderer.domElement.addEventListener('pointerup', (e) => {
-  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4 || gizmo.axis) return;
-  const r = renderer.domElement.getBoundingClientRect();
-  ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
-  const hit = ray.intersectObjects(parts.children)[0]?.object;
-  pick(hit, e.shiftKey);
+renderer.setAnimationLoop(() => {
+  moveCamera(Math.min(clock.getDelta(), 0.1));
+  if (orbit.update() && lastMouse) onMove(lastMouse);
+  renderer.render(scene, camera);
 });
 
-function pick(obj, additive) {
-  if (!additive) return select(obj ? [obj] : []);
-  if (!obj) return;
-  select(selected.includes(obj) ? selected.filter((m) => m !== obj) : [...selected, obj]);
-}
+// ---------- Modèle : points, traits, faces ----------
+// v : [x, y, z] · e : [a, b] (indices de points) · f : [a, b, c, …] (contour fermé)
+let model = { v: [], e: [], f: [] };
+const P = (i, m = model) => new V3(...m.v[i]);
 
-// ---------- Liste des objets ----------
-function refreshList() {
-  $('#list').replaceChildren(...parts.children.map((m) => {
-    const li = document.createElement('li');
-    li.className = selected.includes(m) ? 'sel' : '';
-    li.innerHTML = `<span class="dot" style="background:#${m.material.color.getHexString()};opacity:${m.userData.hole ? 0.4 : 1}"></span>`;
-    li.append(m.name + (m.userData.hole ? ' (trou)' : ''));
-    li.onclick = (e) => pick(m, e.shiftKey);
-    li.ondblclick = () => focus([m]);
-    return li;
-  }));
+function addVertex(p) {
+  const i = model.v.findIndex((q) => Math.abs(q[0] - p.x) < 1e-4 && Math.abs(q[1] - p.y) < 1e-4 && Math.abs(q[2] - p.z) < 1e-4);
+  if (i >= 0) return i;
+  model.v.push([p.x, p.y, p.z]);
+  return model.v.length - 1;
 }
+const edgeIndex = (a, b) => model.e.findIndex(([x, y]) => (x === a && y === b) || (x === b && y === a));
 
-// ---------- Propriétés ----------
-const fields = [...document.querySelectorAll('[data-p]')];
-function showProps() {
-  const m = selected.at(-1);
-  $('#props-form').hidden = !m;
-  $('#props-empty').hidden = !!m;
-  if (!m) return;
-  if (document.activeElement !== $('#p-name')) $('#p-name').value = m.name;
-  $('#p-color').value = '#' + m.material.color.getHexString();
-  $('#p-hole').checked = m.userData.hole;
-  for (const f of fields) {
-    if (f === document.activeElement) continue;
-    const [k, axis] = f.dataset.p.split('.');
-    const v = m[k][axis] / (k === 'rotation' ? DEG : 1);
-    f.value = +v.toFixed(2);
+// Coupe un trait en deux quand on pose un point dessus
+function splitEdge(ei, p) {
+  const [a, b] = model.e[ei];
+  const m = addVertex(p);
+  if (m === a || m === b) return m;
+  model.e.splice(ei, 1, [a, m], [m, b]);
+  for (const loop of model.f) {
+    const k = loop.findIndex((v, i) => { const w = loop[(i + 1) % loop.length]; return (v === a && w === b) || (v === b && w === a); });
+    if (k >= 0) loop.splice(k + 1, 0, m);
   }
+  return m;
 }
-for (const f of fields) f.addEventListener('change', () => {
-  const m = selected.at(-1);
-  const [k, axis] = f.dataset.p.split('.');
-  m[k][axis] = (+f.value || 0) * (k === 'rotation' ? DEG : 1);
-  commit();
-});
-$('#p-name').addEventListener('change', (e) => { selected.at(-1).name = e.target.value; refreshList(); commit(); });
-$('#p-color').addEventListener('input', (e) => selected.at(-1).material.color.set(e.target.value));
-$('#p-color').addEventListener('change', () => { refreshList(); commit(); });
-$('#p-hole').addEventListener('change', (e) => { setHole(selected.at(-1), e.target.checked); refreshList(); commit(); });
-$('#btn-dup').onclick = duplicate;
-$('#btn-del').onclick = remove;
-$('#btn-ground').onclick = () => { selected.forEach(ground); showProps(); commit(); };
+
+// Ajoute un trait ; renvoie true si ça ferme un contour et crée une face
+function addEdge(a, b) {
+  if (a === b || edgeIndex(a, b) >= 0) return false;
+  const path = shortestPath(b, a);
+  model.e.push([a, b]);
+  return !!path && path.length >= 3 && addFace(path);
+}
+
+function shortestPath(from, to) {
+  const adj = new Map();
+  const link = (x, y) => (adj.get(x) ?? adj.set(x, []).get(x)).push(y);
+  for (const [x, y] of model.e) { link(x, y); link(y, x); }
+  const prev = new Map([[from, -1]]);
+  const queue = [from];
+  while (queue.length) {
+    const n = queue.shift();
+    if (n === to) {
+      const path = [];
+      for (let c = to; c !== -1; c = prev.get(c)) path.push(c);
+      return path.reverse();
+    }
+    for (const m of adj.get(n) ?? []) if (!prev.has(m)) { prev.set(m, n); queue.push(m); }
+  }
+  return null;
+}
+
+// Plan du contour (null si les points ne sont pas tous dans le même plan)
+function planeOf(loop, m = model) {
+  const pts = loop.map((i) => P(i, m));
+  const n = new V3();
+  pts.forEach((p, i) => {
+    const q = pts[(i + 1) % pts.length];
+    n.x += (p.y - q.y) * (p.z + q.z);
+    n.y += (p.z - q.z) * (p.x + q.x);
+    n.z += (p.x - q.x) * (p.y + q.y);
+  });
+  if (n.length() < 1e-9) return null;
+  n.normalize();
+  const d = n.dot(pts[0]);
+  return pts.every((p) => Math.abs(n.dot(p) - d) < 1e-3) ? { n, pts } : null;
+}
+
+function addFace(loop) {
+  const key = [...loop].sort((x, y) => x - y).join();
+  if (model.f.some((f) => [...f].sort((x, y) => x - y).join() === key) || !planeOf(loop)) return false;
+  model.f.push(loop);
+  return true;
+}
+
+function faceGeometry(loop, m) {
+  const plane = planeOf(loop, m);
+  if (!plane) return null;
+  const { n, pts } = plane;
+  const u = new V3().crossVectors(Math.abs(n.y) < 0.9 ? new V3(0, 1, 0) : new V3(1, 0, 0), n).normalize();
+  const w = new V3().crossVectors(n, u);
+  const tris = THREE.ShapeUtils.triangulateShape(pts.map((p) => new THREE.Vector2(p.dot(u), p.dot(w))), []);
+  const g = new THREE.BufferGeometry().setFromPoints(pts);
+  g.setIndex(tris.flat());
+  g.computeVertexNormals();
+  return g;
+}
+
+// Épaissir : copie du modèle où la face fi est tirée de d le long de sa normale
+function extruded(src, fi, n, d) {
+  const m = JSON.parse(JSON.stringify(src));
+  const loop = m.f[fi];
+  const top = loop.map((i) => { const p = P(i, m).addScaledVector(n, d); m.v.push([p.x, p.y, p.z]); return m.v.length - 1; });
+  loop.forEach((a, k) => {
+    const b = loop[(k + 1) % loop.length], a2 = top[k], b2 = top[(k + 1) % loop.length];
+    m.e.push([a, a2], [a2, b2]);
+    m.f.push([a, b, b2, a2]);
+  });
+  m.f.push(top);
+  return m;
+}
+
+// Supprime les points qui ne servent plus et renumérote
+function compact() {
+  const used = new Set([...model.e.flat(), ...model.f.flat()]);
+  if (chain !== null) used.add(chain);
+  const map = new Map(), v = [];
+  model.v.forEach((p, i) => { if (used.has(i)) { map.set(i, v.length); v.push(p); } });
+  model.v = v;
+  model.e = model.e.map((e) => e.map((i) => map.get(i)));
+  model.f = model.f.map((f) => f.map((i) => map.get(i)));
+  if (chain !== null) chain = map.get(chain);
+}
+
+// ---------- Affichage ----------
+const faceMat = new THREE.MeshStandardMaterial({ color: 0xd8d2c4, side: THREE.DoubleSide, roughness: 0.85, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+const hotFaceMat = faceMat.clone();
+hotFaceMat.color.set(0x9db9f5);
+const edgeMat = new THREE.LineBasicMaterial({ color: 0x1b1d22 });
+const drawing = new THREE.Group();
+scene.add(drawing);
+let hotFace = -1; // face surlignée par l'outil Épaissir
+
+function rebuild(m = model) {
+  drawing.children.forEach((o) => o.geometry.dispose());
+  drawing.clear();
+  m.f.forEach((loop, i) => {
+    const g = faceGeometry(loop, m);
+    if (!g) return;
+    const mesh = new THREE.Mesh(g, i === hotFace ? hotFaceMat : faceMat);
+    mesh.userData.face = i;
+    drawing.add(mesh);
+  });
+  const pts = m.e.flatMap(([a, b]) => [P(a, m), P(b, m)]);
+  if (pts.length) drawing.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), edgeMat));
+}
+
+const preview = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(), new V3()]), new THREE.LineBasicMaterial({ color: 0x1b1d22 }));
+preview.visible = false;
+scene.add(preview);
+const AXIS_COLORS = { x: 0xd94040, y: 0x2fa84f, z: 0x3a6fd9, par: 0xc026d3 };
+const AXIS_INFO = { x: ['Axe rouge', '#d94040'], y: ['Vertical', '#2fa84f'], z: ['Axe bleu', '#3a6fd9'], par: ['Parallèle', '#c026d3'] };
+const SNAP_INFO = { vertex: ['Extrémité', '#2fa84f'], mid: ['Milieu', '#14b8c4'], align: ['Aligné avec un point', '#9b51e0'], edge: ["Sur l'arête", '#d94040'], face: ['Sur la face', '#3a6fd9'] };
+
+// ---------- Aimantation du curseur ----------
+const ray = new THREE.Raycaster();
+function toScreen(p) {
+  const q = p.clone().project(camera);
+  return [((q.x + 1) / 2) * canvas.clientWidth, ((1 - q.y) / 2) * canvas.clientHeight, q.z];
+}
+
+function nearestVertex(mx, my, tol) {
+  let best = null;
+  model.v.forEach((_, i) => {
+    const [x, y, z] = toScreen(P(i));
+    const d = Math.hypot(x - mx, y - my);
+    if (z < 1 && d < tol) { tol = d; best = { p: P(i), type: 'vertex', index: i }; }
+  });
+  return best;
+}
+
+function nearestEdge(mx, my, tol) {
+  let best = null;
+  model.e.forEach(([a, b], i) => {
+    const A = P(a), B = P(b);
+    const [ax, ay, az] = toScreen(A), [bx, by, bz] = toScreen(B);
+    const dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy;
+    if (az > 1 || bz > 1 || !len) return;
+    let t = ((mx - ax) * dx + (my - ay) * dy) / len;
+    if (t <= 0.02 || t >= 0.98) return;
+    const d = Math.hypot(ax + t * dx - mx, ay + t * dy - my);
+    if (d >= tol) return;
+    tol = d;
+    const mid = Math.abs(t - 0.5) < 0.05;
+    if (mid) t = 0.5;
+    best = { p: A.lerp(B, t), type: mid ? 'mid' : 'edge', index: i };
+  });
+  return best;
+}
+
+function pointer(ev) {
+  const r = canvas.getBoundingClientRect();
+  const mx = ev.clientX - r.left, my = ev.clientY - r.top;
+  ray.setFromCamera(new THREE.Vector2((mx / r.width) * 2 - 1, -(my / r.height) * 2 + 1), camera);
+  return [mx, my];
+}
+const faceUnder = () => ray.intersectObjects(drawing.children.filter((o) => o.isMesh))[0];
+
+function computeHover(ev) {
+  const [mx, my] = pointer(ev);
+  const snapped = nearestVertex(mx, my, 12) ?? nearestEdge(mx, my, 8);
+  if (snapped) return snapped;
+  const last = chain !== null ? P(chain) : null;
+
+  // Maj : trait vertical
+  if (ev.shiftKey && last) {
+    const n = camera.getWorldDirection(new V3()).setY(0);
+    if (n.lengthSq() < 1e-6) n.set(0, 0, 1);
+    const hit = ray.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(n.normalize(), last), new V3());
+    if (hit) return { p: new V3(last.x, last.y + snapStep(hit.y - last.y), last.z), type: 'free', axis: 'y' };
+  }
+
+  const face = faceUnder();
+  if (face) return { p: face.point.clone(), type: 'face', index: face.object.userData.face };
+
+  // Sol, ou hauteur du dernier point
+  const hit = ray.ray.intersectPlane(new THREE.Plane(new V3(0, 1, 0), -(last ? last.y : 0)), new V3());
+  if (!hit) return null;
+  hit.x = snapStep(hit.x);
+  hit.z = snapStep(hit.z);
+
+  // Aligné : à la verticale d'un point existant
+  for (let i = 0; i < model.v.length; i++) {
+    if (i === chain) continue;
+    const q = new V3(model.v[i][0], hit.y, model.v[i][2]);
+    const [x, y, z] = toScreen(q);
+    if (z < 1 && Math.hypot(x - mx, y - my) < 10) return { p: q, type: 'align' };
+  }
+  if (!last) return { p: hit, type: 'free' };
+
+  // Sur un axe (rouge / bleu) ou parallèle à un trait existant
+  const dir = new V3(hit.x - last.x, 0, hit.z - last.z);
+  if (dir.lengthSq() < 1e-9) return { p: hit, type: 'free' };
+  let lock = null;
+  if (Math.abs(dir.z) <= Math.abs(dir.x) * 0.09) lock = { d: new V3(1, 0, 0), axis: 'x' };
+  else if (Math.abs(dir.x) <= Math.abs(dir.z) * 0.09) lock = { d: new V3(0, 0, 1), axis: 'z' };
+  else {
+    for (const [a, b] of model.e) {
+      const d = P(b).sub(P(a)).setY(0);
+      if (d.lengthSq() < 1e-9) continue;
+      d.normalize();
+      if (Math.abs(dir.dot(d)) / dir.length() > Math.cos(THREE.MathUtils.degToRad(3))) { lock = { d, axis: 'par' }; break; }
+    }
+  }
+  if (!lock) return { p: hit, type: 'free' };
+  const p = last.clone().addScaledVector(lock.d, snapStep(dir.dot(lock.d)));
+
+  // … et qui s'arrête pile à l'aplomb d'un point existant
+  const [px, py] = toScreen(p);
+  for (let i = 0; i < model.v.length; i++) {
+    if (i === chain) continue;
+    const t = new V3(model.v[i][0] - last.x, 0, model.v[i][2] - last.z).dot(lock.d);
+    if (Math.abs(t) < 1e-6) continue;
+    const q = last.clone().addScaledVector(lock.d, t);
+    const [x, y, z] = toScreen(q);
+    if (z < 1 && Math.hypot(x - px, y - py) < 10) return { p: q, type: 'free', axis: lock.axis, aligned: true };
+  }
+  return { p, type: 'free', axis: lock.axis };
+}
 
 // ---------- Outils ----------
-function setMode(mode) {
-  gizmo.setMode(mode);
-  document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
-}
-function applySnap() {
-  const on = $('#snap').checked;
-  gizmo.setTranslationSnap(on ? 0.5 : null);
-  gizmo.setRotationSnap(on ? 15 * DEG : null);
-  gizmo.setScaleSnap(on ? 0.1 : null);
-}
-document.querySelectorAll('[data-add]').forEach((b) => (b.onclick = () => addShape(b.dataset.add)));
-document.querySelectorAll('[data-mode]').forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
-$('#snap').onchange = applySnap;
-applySnap();
+let tool = 'pencil';
+let chain = null; // dernier point du trait en cours
+let hover = null;
+let push = null; // épaississement en cours : { face, n, center, start, dist }
+let typed = ''; // longueur tapée au clavier
+let lastMouse = null;
 
-function focus(list = parts.children) {
-  if (!list.length) return;
-  const box = new THREE.Box3();
-  list.forEach((m) => box.expandByObject(m));
-  const center = box.getCenter(new THREE.Vector3());
-  const size = box.getSize(new THREE.Vector3()).length() || 1;
-  const dir = camera.position.clone().sub(orbit.target).normalize();
-  orbit.target.copy(center);
-  camera.position.copy(center).addScaledVector(dir, size * 1.6 + 1);
+const HINTS = {
+  pencil: 'Clic : poser un point · Tape une longueur puis Entrée pour un trait exact · Maj : trait vertical · Échap : arrêter · Revenir sur le 1er point crée une face',
+  push: "Clic sur une face, bouge la souris, puis clic · Ou tape l'épaisseur puis Entrée · Échap : annuler",
+};
+
+function setTool(t) {
+  stopChain();
+  cancelPush();
+  tool = t;
+  document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === t));
+  view.classList.toggle('pencil', t === 'pencil');
+  $('#hint').textContent = HINTS[t];
+  $('#cursor').hidden = true;
+  if (lastMouse) onMove(lastMouse);
 }
 
-// ---------- Booléens (fusionner / creuser) ----------
-const evaluator = new Evaluator();
-evaluator.attributes = ['position', 'normal'];
-evaluator.useGroups = false;
-
-function toBrush(m) {
-  const g = m.geometry.clone();
-  for (const name of Object.keys(g.attributes)) if (!evaluator.attributes.includes(name)) g.deleteAttribute(name);
-  const b = new Brush(g);
-  b.position.copy(m.position); b.quaternion.copy(m.quaternion); b.scale.copy(m.scale);
-  b.updateMatrixWorld();
-  return b;
+function label(at, text) {
+  const meas = $('#measure');
+  meas.hidden = !at;
+  if (!at) return;
+  const [x, y] = toScreen(at);
+  Object.assign(meas.style, { left: x + 'px', top: y + 'px' });
+  meas.textContent = typed ? `${typed} ${unit} ⏎` : text;
 }
 
-function csg(op) {
-  if (selected.length < 2) return toast('Sélectionne au moins 2 objets (Maj + clic)');
-  let [base, ...others] = selected;
-  let ops;
-  if (op === 'union') {
-    // Les objets « trou » creusent, les autres s'ajoutent
-    const all = [...selected].sort((a, b) => a.userData.hole - b.userData.hole);
-    [base, ...others] = all;
-    if (base.userData.hole) return toast('Il faut au moins un objet plein');
-    ops = others.map((m) => (m.userData.hole ? SUBTRACTION : ADDITION));
-  } else ops = others.map(() => (op === 'subtract' ? SUBTRACTION : INTERSECTION));
-
-  toast('Calcul en cours…');
-  setTimeout(() => {
-    try {
-      let result = toBrush(base);
-      others.forEach((m, i) => (result = evaluator.evaluate(result, toBrush(m), ops[i])));
-      const geo = result.geometry;
-      if (!geo.attributes.position.count) return toast('Le résultat est vide');
-      geo.computeBoundingBox();
-      const center = geo.boundingBox.getCenter(new THREE.Vector3());
-      geo.translate(-center.x, -center.y, -center.z);
-      const mesh = makeMesh({ geometry: geo.toJSON(), name: `Forme ${++counter}`, color: base.material.color.getHex(), position: center.toArray() });
-      selected.forEach((m) => parts.remove(m));
-      select([mesh]);
-      commit();
-      toast('');
-    } catch (err) {
-      console.error(err);
-      toast('Opération impossible sur ces formes');
-    }
-  }, 30);
-}
-document.querySelectorAll('[data-csg]').forEach((b) => (b.onclick = () => csg(b.dataset.csg)));
-
-// ---------- Sauvegarde / annuler ----------
-function toData(m) {
-  return {
-    name: m.name, color: m.material.color.getHex(), hole: m.userData.hole,
-    shape: m.userData.shape, geometry: m.userData.shape ? undefined : (m.userData.geo ??= m.geometry.toJSON()),
-    position: m.position.toArray(), rotation: m.rotation.toArray().slice(0, 3), scale: m.scale.toArray(),
-  };
-}
-const serialize = () => JSON.stringify({ format: 'modeleur3d', version: 1, counter, objects: parts.children.map(toData) });
-
-function load(json) {
-  const data = JSON.parse(json);
-  if (data.format !== 'modeleur3d') return toast("Ce fichier n'est pas un projet Modeleur 3D");
-  select([]);
-  [...parts.children].forEach((m) => { parts.remove(m); m.material.dispose(); });
-  data.objects.forEach(makeMesh);
-  counter = data.counter ?? data.objects.length;
-  refreshList();
+function onMove(ev) {
+  if (tool === 'pencil') pencilMove(ev);
+  else pushMove(ev);
 }
 
+function pencilMove(ev) {
+  hover = computeHover(ev);
+  const cur = $('#cursor');
+  const info = hover && (SNAP_INFO[hover.type] ?? AXIS_INFO[hover.axis]);
+  cur.hidden = !info;
+  if (info) {
+    const [x, y] = toScreen(hover.p);
+    const [text, color] = info;
+    Object.assign(cur.style, { left: x + 'px', top: y + 'px', borderColor: color });
+    $('#cursor-label').textContent = hover.aligned ? text + ' · aligné' : text;
+  }
+  const last = chain !== null && hover ? P(chain) : null;
+  preview.visible = !!last;
+  if (!last) return label(null);
+  preview.geometry.setFromPoints([last, hover.p]);
+  preview.material.color.setHex(AXIS_COLORS[hover.axis] ?? 0x1b1d22);
+  label(last.clone().lerp(hover.p, 0.5), show(last.distanceTo(hover.p)));
+}
+
+function stopChain() {
+  typed = '';
+  if (chain === null) return;
+  chain = null;
+  compact();
+  rebuild();
+  preview.visible = false;
+  label(null);
+}
+
+function placePoint(idx) {
+  typed = '';
+  if (chain === null) chain = idx;
+  else if (idx !== chain) {
+    const closed = addEdge(chain, idx);
+    chain = closed ? null : idx;
+    commit();
+  }
+  rebuild();
+  if (lastMouse) onMove(lastMouse);
+}
+
+function pencilClick(ev) {
+  const h = computeHover(ev);
+  if (h) placePoint(h.type === 'edge' || h.type === 'mid' ? splitEdge(h.index, h.p) : addVertex(h.p));
+}
+
+// Distance le long de la normale de la face, d'après la souris
+function alongNormal(ev) {
+  pointer(ev);
+  const { origin: o, direction: r } = ray.ray;
+  const w0 = push.center.clone().sub(o);
+  const b = push.n.dot(r);
+  const den = 1 - b * b;
+  return den < 1e-6 ? push.start : (b * r.dot(w0) - push.n.dot(w0)) / den;
+}
+
+function pushMove(ev) {
+  if (!push) {
+    pointer(ev);
+    const f = faceUnder();
+    const idx = f ? f.object.userData.face : -1;
+    if (idx !== hotFace) { hotFace = idx; rebuild(); }
+    return;
+  }
+  push.dist = snapStep(alongNormal(ev) - push.start);
+  rebuild(extruded(model, push.face, push.n, push.dist));
+  label(push.center.clone().addScaledVector(push.n, push.dist / 2), show(Math.abs(push.dist)));
+}
+
+function pushClick(ev) {
+  if (push) return finishPush(push.dist);
+  pointer(ev);
+  const f = faceUnder();
+  if (!f) return;
+  const face = f.object.userData.face;
+  const { n, pts } = planeOf(model.f[face]);
+  const center = pts.reduce((s, p) => s.add(p), new V3()).divideScalar(pts.length);
+  hotFace = -1;
+  push = { face, n, center, start: 0, dist: 0 };
+  push.start = alongNormal(ev);
+}
+
+function finishPush(dist) {
+  const { face, n } = push;
+  push = null;
+  typed = '';
+  label(null);
+  if (Math.abs(dist) > 1e-6) {
+    model = extruded(model, face, n, dist);
+    commit();
+  }
+  rebuild();
+}
+
+function cancelPush() {
+  typed = '';
+  if (!push) return;
+  push = null;
+  label(null);
+  rebuild();
+}
+
+// Longueur tapée au clavier + Entrée
+function applyTyped() {
+  const len = parseFloat(typed.replace(',', '.')) / UNITS[unit].perCm;
+  if (!(len > 0)) { typed = ''; return lastMouse && onMove(lastMouse); }
+  if (tool === 'push' && push) return finishPush(len * (Math.sign(push.dist) || 1));
+  if (tool !== 'pencil' || chain === null || !hover) return;
+  const last = P(chain);
+  const dir = hover.p.clone().sub(last);
+  if (dir.lengthSq() < 1e-12) return toast('Bouge la souris dans la direction du trait, puis tape la longueur');
+  placePoint(addVertex(last.addScaledVector(dir.normalize(), len)));
+}
+
+let down = null;
+canvas.addEventListener('pointerdown', (e) => (down = e.button === 0 ? [e.clientX, e.clientY] : null));
+canvas.addEventListener('pointermove', (e) => { lastMouse = { clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey }; onMove(lastMouse); });
+canvas.addEventListener('pointerleave', () => { lastMouse = null; $('#cursor').hidden = true; });
+canvas.addEventListener('pointerup', (e) => {
+  if (e.button !== 0 || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+  down = null;
+  tool === 'pencil' ? pencilClick(e) : pushClick(e);
+});
+canvas.addEventListener('dblclick', () => tool === 'pencil' && stopChain());
+document.querySelectorAll('[data-tool]').forEach((b) => (b.onclick = () => setTool(b.dataset.tool)));
+
+// ---------- Paramètres ----------
+const settings = $('#settings');
+$('#btn-settings').onclick = (e) => { e.stopPropagation(); settings.hidden = !settings.hidden; };
+addEventListener('click', (e) => { if (!settings.contains(e.target)) settings.hidden = true; });
+function setUnit(u) {
+  unit = u;
+  try { localStorage.setItem('unite', u); } catch {}
+  document.querySelectorAll('input[name=unit]').forEach((r) => (r.checked = r.value === u));
+  $('#scale').textContent = `1 carreau = ${show(1)}`;
+  if (lastMouse) onMove(lastMouse);
+}
+document.querySelectorAll('input[name=unit]').forEach((r) => (r.onchange = () => setUnit(r.value)));
+
+// ---------- Annuler (Ctrl+Z) / rétablir (Ctrl+Y) ----------
 const history = [];
 let step = -1;
 function commit() {
-  const snap = serialize();
+  const snap = JSON.stringify(model);
   if (snap === history[step]) return;
   history.splice(step + 1, Infinity, snap);
-  if (history.length > 100) history.shift();
+  if (history.length > 200) history.shift();
   step = history.length - 1;
-  refreshList();
 }
-const undo = () => step > 0 && load(history[--step]);
-const redo = () => step < history.length - 1 && load(history[++step]);
-
-// ---------- Fichiers ----------
-$('#btn-new').onclick = () => {
-  if (parts.children.length && !confirm('Effacer la scène actuelle ?')) return;
-  load(JSON.stringify({ format: 'modeleur3d', objects: [], counter: 0 }));
-  commit();
-};
-$('#btn-save').onclick = async () => {
-  const p = await api.saveFile({ name: 'projet.m3d', filters: [{ name: 'Projet Modeleur 3D', extensions: ['m3d'] }], data: serialize() });
-  if (p) toast('Projet enregistré');
-};
-$('#btn-open').onclick = async () => {
-  const json = await api.openFile();
-  if (json) { load(json); commit(); focus(); }
-};
-
-$('#export').onchange = async (e) => {
-  const fmt = e.target.value;
-  e.target.value = '';
-  select([]);
-  const solids = parts.children.filter((m) => !m.userData.hole);
-  if (!solids.length) return toast('Rien à exporter');
-  const g = new THREE.Group();
-  solids.forEach((m) => g.add(m.clone()));
-  let data;
-  if (fmt === 'stl') {
-    g.rotation.x = Math.PI / 2; // les imprimantes 3D ont l'axe Z vers le haut
-    g.scale.setScalar(10); // 1 carreau = 1 cm = 10 mm
-    g.updateMatrixWorld(true);
-    data = new STLExporter().parse(g, { binary: true }).buffer;
-  } else if (fmt === 'obj') {
-    g.updateMatrixWorld(true);
-    data = new OBJExporter().parse(g);
-  } else {
-    data = await new GLTFExporter().parseAsync(g, { binary: true });
-  }
-  const p = await api.saveFile({ name: `modele.${fmt}`, filters: [{ name: fmt.toUpperCase(), extensions: [fmt] }], data });
-  if (p) toast('Exporté : ' + p);
-};
+function restore(snap) {
+  chain = null;
+  model = JSON.parse(snap);
+  rebuild();
+  if (lastMouse) onMove(lastMouse);
+}
+const undo = () => { stopChain(); cancelPush(); if (step > 0) restore(history[--step]); };
+const redo = () => step < history.length - 1 && restore(history[++step]);
 
 // ---------- Clavier ----------
 addEventListener('keydown', (e) => {
   if (e.target.matches('input, select')) return;
   const k = e.key.toLowerCase();
+  if (k === 'shift' && lastMouse) return onMove({ ...lastMouse, shiftKey: (lastMouse.shiftKey = true) });
   if (e.ctrlKey && k === 'z') return e.preventDefault(), e.shiftKey ? redo() : undo();
   if (e.ctrlKey && k === 'y') return e.preventDefault(), redo();
-  if (e.ctrlKey && k === 'd') return e.preventDefault(), duplicate();
-  if (e.ctrlKey && k === 's') return e.preventDefault(), $('#btn-save').click();
   if (e.ctrlKey) return;
-  if (k === 'w') setMode('translate');
-  else if (k === 'e') setMode('rotate');
-  else if (k === 'r') setMode('scale');
-  else if (k === 'f') focus(selected.length ? selected : undefined);
-  else if (k === 'delete' || k === 'backspace') remove();
-  else if (k === 'escape') select([]);
+  const typing = (tool === 'pencil' && chain !== null) || (tool === 'push' && push);
+  if (typing && /^[0-9]$/.test(e.key)) { typed += e.key; return lastMouse && onMove(lastMouse); }
+  if (typing && (e.key === ',' || e.key === '.') && !/[,.]/.test(typed)) { typed += ','; return lastMouse && onMove(lastMouse); }
+  if (typed && k === 'backspace') { typed = typed.slice(0, -1); return lastMouse && onMove(lastMouse); }
+  if (typed && k === 'enter') return applyTyped();
+  if (MOVE_KEYS[k]) return e.preventDefault(), held.add(k);
+  if (k === 'l') setTool('pencil');
+  else if (k === 'p') setTool('push');
+  else if (k === 'escape') {
+    if (typed) { typed = ''; if (lastMouse) onMove(lastMouse); }
+    else { stopChain(); cancelPush(); }
+  }
+});
+addEventListener('keyup', (e) => {
+  const k = e.key.toLowerCase();
+  held.delete(k);
+  if (k === 'shift' && lastMouse) onMove({ ...lastMouse, shiftKey: (lastMouse.shiftKey = false) });
 });
 
 // ---------- Messages ----------
-const toastEl = Object.assign(document.createElement('div'), { style: 'position:absolute;left:50%;bottom:16px;transform:translateX(-50%);background:#000c;padding:8px 14px;border-radius:8px;pointer-events:none;transition:opacity .2s' });
+const toastEl = Object.assign(document.createElement('div'), { style: 'opacity:0;position:absolute;left:50%;bottom:16px;transform:translateX(-50%);background:#000c;color:#fff;padding:8px 14px;border-radius:8px;pointer-events:none;transition:opacity .2s' });
 view.append(toastEl);
 let toastTimer;
 function toast(msg) {
@@ -354,7 +552,7 @@ function toast(msg) {
 }
 
 // ---------- Mises à jour ----------
-api.onVersion((v) => ($('#version').textContent = `1 carreau = 1 cm · v${v}`));
+api.onVersion((v) => ($('#version').textContent = `v${v}`));
 api.onUpdate(({ state, version, percent, message }) => {
   const box = $('#update'), text = $('#update-text'), btn = $('#update-btn');
   box.hidden = state === 'error';
@@ -372,4 +570,7 @@ api.onUpdate(({ state, version, percent, message }) => {
 });
 
 // ---------- Démarrage ----------
-addShape('cube');
+setUnit(unit);
+setTool('pencil');
+rebuild();
+commit();
