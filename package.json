@@ -1,13 +1,13 @@
 {
   "name": "modeleur3d",
   "productName": "Modeleur 3D",
-  "version": "1.0.0",
+  "version": "1.3.0",
   "description": "Logiciel de modélisation 3D",
   "main": "main.js",
   "scripts": {
     "bundle": "esbuild renderer.js --bundle --format=esm --outfile=dist-renderer/renderer.js",
     "start": "npm run bundle && electron .",
-    "dist": "npm run bundle && electron-builder --win",
+    "dist": "npm run bundle && electron-builder --win --publish never",
     "publish": "npm run bundle && electron-builder --win --publish always"
   },
   "dependencies": {
@@ -36,13 +36,14 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "perMachine": true,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "${name}-Setup-${version}.${ext}"
     },
     "publish": {
       "provider": "github",
       "owner": "Garbomix",
-      "repo": "modeleur3d",
-      "releaseType": "release"
+      "repo": "modeleur3d"
     }
   },
   "author": "Garbomix"
