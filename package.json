@@ -1,7 +1,7 @@
 {
   "name": "modeleur3d",
   "productName": "Modeleur 3D",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Logiciel de modélisation 3D",
   "main": "main.js",
   "scripts": {
@@ -36,6 +36,14 @@
       "target": "nsis",
       "icon": "icon.ico"
     },
+    "fileAssociations": [
+      {
+        "ext": "m3d",
+        "name": "Projet Modeleur 3D",
+        "description": "Projet Modeleur 3D",
+        "icon": "icon.ico"
+      }
+    ],
     "nsis": {
       "oneClick": false,
       "perMachine": true,
