@@ -22,3 +22,8 @@ button.active { background: var(--accent); border-color: var(--accent); }
 #settings[hidden] { display: none; }
 #settings h4 { margin: 0 0 8px; font-size: 11px; text-transform: uppercase; color: var(--muted); }
 #settings label { display: flex; gap: 8px; align-items: center; padding: 4px 0; cursor: pointer; }
+#marks { position: absolute; inset: 0; pointer-events: none; }
+#marks i { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px #0006; }
+#marks .vertex { background: #2fa84f; }
+#marks .mid { background: #14b8c4; }
+#marks .center { background: #3a6fd9; }
