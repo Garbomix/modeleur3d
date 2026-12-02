@@ -28,6 +28,7 @@ npm run dist    (fabrique l'installeur dans le dossier dist\)
 | Action | Comment |
 |---|---|
 | Menu **Fichier** | Nouveau (Ctrl+N), Nouvelle fenêtre, Ouvrir… (Ctrl+O), Enregistrer (Ctrl+S : réécrit le même fichier), Enregistrer sous… (Ctrl+Maj+S), Exporter STL… |
+| Sélection | Icône ✋ ou **Espace** : clic sur une face ou un trait, **Maj+clic** pour en ajouter, **glisser** pour sélectionner une zone, **clic droit → Supprimer** |
 | Crayon | Icône ✏ ou touche **L** |
 | Tracer un trait | Clic gauche pour chaque point |
 | Trait d'une longueur exacte | Commence le trait, oriente la souris, **tape la longueur** (ex. `30`) puis **Entrée** |
