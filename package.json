@@ -1,7 +1,7 @@
 {
   "name": "modeleur3d",
   "productName": "Modeleur 3D",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Logiciel de modélisation 3D",
   "main": "main.js",
   "scripts": {
