@@ -9,62 +9,28 @@
 <body>
   <header id="toolbar">
     <div class="group">
-      <span class="label">Formes</span>
-      <button data-add="cube" title="Cube">▢ Cube</button>
-      <button data-add="sphere" title="Sphère">◯ Sphère</button>
-      <button data-add="cylinder" title="Cylindre">⬭ Cylindre</button>
-      <button data-add="cone" title="Cône">△ Cône</button>
-      <button data-add="pyramid" title="Pyramide">◭ Pyramide</button>
-      <button data-add="torus" title="Tore">◎ Tore</button>
+      <button data-tool="pencil" class="active" title="Crayon (L)">✏ Crayon</button>
+      <button data-tool="push" title="Épaissir une face (P)">⬆ Épaissir</button>
     </div>
-    <div class="group">
-      <span class="label">Outil</span>
-      <button data-mode="translate" class="active" title="Déplacer (W)">✥ Déplacer</button>
-      <button data-mode="rotate" title="Tourner (E)">⟳ Tourner</button>
-      <button data-mode="scale" title="Redimensionner (R)">⤡ Taille</button>
-      <label class="toggle"><input type="checkbox" id="snap" checked> Grille</label>
+    <div class="group right">
+      <div id="update" hidden><span id="update-text"></span><button id="update-btn"></button></div>
+      <button id="btn-settings">⚙ Paramètres</button>
+      <div id="settings" hidden>
+        <h4>Unités</h4>
+        <label><input type="radio" name="unit" value="mm"> Millimètres (mm)</label>
+        <label><input type="radio" name="unit" value="cm"> Centimètres (cm)</label>
+      </div>
     </div>
-    <div class="group">
-      <span class="label">Combiner</span>
-      <button data-csg="union" title="Fusionner les objets sélectionnés">⊕ Fusionner</button>
-      <button data-csg="subtract" title="Creuser le 1er avec les autres">⊖ Creuser</button>
-      <button data-csg="intersect" title="Garder la partie commune">⊗ Intersection</button>
-    </div>
-    <div class="group">
-      <span class="label">Fichier</span>
-      <button id="btn-new">Nouveau</button>
-      <button id="btn-open">Ouvrir</button>
-      <button id="btn-save">Enregistrer</button>
-      <select id="export">
-        <option value="">Exporter…</option>
-        <option value="stl">STL (impression 3D)</option>
-        <option value="obj">OBJ</option>
-        <option value="glb">GLB</option>
-      </select>
-    </div>
-    <div id="update" hidden><span id="update-text"></span><button id="update-btn"></button></div>
   </header>
 
-  <aside id="outliner"><h3>Objets</h3><ul id="list"></ul></aside>
-  <main id="viewport"></main>
-  <aside id="props">
-    <h3>Propriétés</h3>
-    <div id="props-empty">Clique sur un objet pour le sélectionner.<br><br>Maj + clic pour en sélectionner plusieurs.</div>
-    <div id="props-form" hidden>
-      <label>Nom <input id="p-name" type="text"></label>
-      <label>Couleur <input id="p-color" type="color"></label>
-      <label class="check"><input id="p-hole" type="checkbox"> Trou (transparent)</label>
-      <fieldset><legend>Position</legend><input data-p="position.x" type="number" step="0.1"><input data-p="position.y" type="number" step="0.1"><input data-p="position.z" type="number" step="0.1"></fieldset>
-      <fieldset><legend>Rotation (°)</legend><input data-p="rotation.x" type="number" step="5"><input data-p="rotation.y" type="number" step="5"><input data-p="rotation.z" type="number" step="5"></fieldset>
-      <fieldset><legend>Échelle</legend><input data-p="scale.x" type="number" step="0.1"><input data-p="scale.y" type="number" step="0.1"><input data-p="scale.z" type="number" step="0.1"></fieldset>
-      <div class="row"><button id="btn-dup">Dupliquer</button><button id="btn-del" class="danger">Supprimer</button></div>
-      <button id="btn-ground">Poser au sol</button>
-    </div>
-  </aside>
+  <main id="viewport">
+    <div id="cursor" hidden><span id="cursor-label"></span></div>
+    <div id="measure" hidden></div>
+  </main>
 
   <footer id="status">
-    <span>W/E/R : outils · Maj+clic : multi-sélection · Ctrl+D : dupliquer · Suppr : effacer · Ctrl+Z / Ctrl+Y : annuler / rétablir · F : centrer la vue</span>
-    <span id="version"></span>
+    <span id="hint"></span>
+    <span>Clic droit : tourner · Clic molette : déplacer · ZQSD : avancer · Molette : zoom · <span id="scale"></span> · <span id="version"></span></span>
   </footer>
   <script type="module" src="dist-renderer/renderer.js"></script>
 </body>
