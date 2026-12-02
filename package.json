@@ -41,8 +41,7 @@
     "publish": {
       "provider": "github",
       "owner": "Garbomix",
-      "repo": "modeleur3d",
-      "releaseType": "release"
+      "repo": "modeleur3d"
     }
   },
   "author": "Garbomix"
