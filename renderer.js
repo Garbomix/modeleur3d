@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
 
 const $ = (s) => document.querySelector(s);
 const api = window.api;
@@ -169,6 +170,35 @@ function extruded(src, fi, n, d) {
   return m;
 }
 
+// Pièces : groupes de points reliés entre eux par des traits ou des faces
+function pieceOf(vertex) {
+  const parent = model.v.map((_, i) => i);
+  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  model.e.forEach(([a, b]) => (parent[find(a)] = find(b)));
+  model.f.forEach((f) => f.forEach((v) => (parent[find(v)] = find(f[0]))));
+  const id = find(vertex);
+  const verts = new Set(model.v.flatMap((_, i) => (find(i) === id ? [i] : [])));
+  const faces = new Set(model.f.flatMap((f, k) => (verts.has(f[0]) ? [k] : [])));
+  return { verts, faces };
+}
+
+// Points stratégiques d'une pièce : coins, milieux des traits, centres des faces
+function keyPoints(pc) {
+  const pts = [...pc.verts].map((i) => ({ p: P(i), type: 'vertex' }));
+  model.e.forEach(([a, b]) => pc.verts.has(a) && pts.push({ p: P(a).lerp(P(b), 0.5), type: 'mid' }));
+  pc.faces.forEach((k) => {
+    const loop = model.f[k];
+    pts.push({ p: loop.reduce((s, i) => s.add(P(i)), new V3()).divideScalar(loop.length), type: 'center' });
+  });
+  return pts;
+}
+
+function translated(src, verts, d) {
+  const m = JSON.parse(JSON.stringify(src));
+  verts.forEach((i) => { m.v[i] = [m.v[i][0] + d.x, m.v[i][1] + d.y, m.v[i][2] + d.z]; });
+  return m;
+}
+
 // Supprime les points qui ne servent plus et renumérote
 function compact() {
   const used = new Set([...model.e.flat(), ...model.f.flat()]);
@@ -188,7 +218,7 @@ hotFaceMat.color.set(0x9db9f5);
 const edgeMat = new THREE.LineBasicMaterial({ color: 0x1b1d22 });
 const drawing = new THREE.Group();
 scene.add(drawing);
-let hotFace = -1; // face surlignée par l'outil Épaissir
+let hotFaces = new Set(); // faces surlignées (Épaissir, Déplacer)
 
 function rebuild(m = model) {
   drawing.children.forEach((o) => o.geometry.dispose());
@@ -196,7 +226,7 @@ function rebuild(m = model) {
   m.f.forEach((loop, i) => {
     const g = faceGeometry(loop, m);
     if (!g) return;
-    const mesh = new THREE.Mesh(g, i === hotFace ? hotFaceMat : faceMat);
+    const mesh = new THREE.Mesh(g, hotFaces.has(i) ? hotFaceMat : faceMat);
     mesh.userData.face = i;
     drawing.add(mesh);
   });
@@ -207,9 +237,23 @@ function rebuild(m = model) {
 const preview = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(), new V3()]), new THREE.LineBasicMaterial({ color: 0x1b1d22 }));
 preview.visible = false;
 scene.add(preview);
+// Pastilles des points stratégiques (dessinées par-dessus la vue 3D)
+const marksEl = Object.assign(document.createElement('div'), { id: 'marks' });
+view.append(marksEl);
+let marks = [];
+function showMarkers(pts) {
+  marks = pts;
+  marksEl.replaceChildren(...pts.map((k) => {
+    const [x, y, z] = toScreen(k.p);
+    const el = document.createElement('i');
+    el.className = k.type;
+    Object.assign(el.style, { left: x + 'px', top: y + 'px', display: z < 1 ? '' : 'none' });
+    return el;
+  }));
+}
 const AXIS_COLORS = { x: 0xd94040, y: 0x2fa84f, z: 0x3a6fd9, par: 0xc026d3 };
 const AXIS_INFO = { x: ['Axe rouge', '#d94040'], y: ['Vertical', '#2fa84f'], z: ['Axe bleu', '#3a6fd9'], par: ['Parallèle', '#c026d3'] };
-const SNAP_INFO = { vertex: ['Extrémité', '#2fa84f'], mid: ['Milieu', '#14b8c4'], align: ['Aligné avec un point', '#9b51e0'], edge: ["Sur l'arête", '#d94040'], face: ['Sur la face', '#3a6fd9'] };
+const SNAP_INFO = { vertex: ['Extrémité', '#2fa84f'], mid: ['Milieu', '#14b8c4'], align: ['Aligné avec un point', '#9b51e0'], center: ['Centre de la face', '#3a6fd9'], edge: ["Sur l'arête", '#d94040'], face: ['Sur la face', '#3a6fd9'] };
 
 // ---------- Aimantation du curseur ----------
 const ray = new THREE.Raycaster();
@@ -218,9 +262,10 @@ function toScreen(p) {
   return [((q.x + 1) / 2) * canvas.clientWidth, ((1 - q.y) / 2) * canvas.clientHeight, q.z];
 }
 
-function nearestVertex(mx, my, tol) {
+function nearestVertex(mx, my, tol, skip) {
   let best = null;
   model.v.forEach((_, i) => {
+    if (skip?.has(i)) return;
     const [x, y, z] = toScreen(P(i));
     const d = Math.hypot(x - mx, y - my);
     if (z < 1 && d < tol) { tol = d; best = { p: P(i), type: 'vertex', index: i }; }
@@ -228,9 +273,10 @@ function nearestVertex(mx, my, tol) {
   return best;
 }
 
-function nearestEdge(mx, my, tol) {
+function nearestEdge(mx, my, tol, skip) {
   let best = null;
   model.e.forEach(([a, b], i) => {
+    if (skip?.has(a)) return;
     const A = P(a), B = P(b);
     const [ax, ay, az] = toScreen(A), [bx, by, bz] = toScreen(B);
     const dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy;
@@ -253,13 +299,13 @@ function pointer(ev) {
   ray.setFromCamera(new THREE.Vector2((mx / r.width) * 2 - 1, -(my / r.height) * 2 + 1), camera);
   return [mx, my];
 }
-const faceUnder = () => ray.intersectObjects(drawing.children.filter((o) => o.isMesh))[0];
+const faceUnder = (skip) => ray.intersectObjects(drawing.children.filter((o) => o.isMesh && !skip?.has(o.userData.face)))[0];
 
-function computeHover(ev) {
+// Point visé par la souris, avec aimantation. last : point de départ ; skip : points (et faces) à ignorer
+function computeHover(ev, last = chain !== null ? P(chain) : null, skip = new Set(chain !== null ? [chain] : []), skipFaces = null) {
   const [mx, my] = pointer(ev);
-  const snapped = nearestVertex(mx, my, 12) ?? nearestEdge(mx, my, 8);
+  const snapped = nearestVertex(mx, my, 12, skip) ?? nearestEdge(mx, my, 8, skip);
   if (snapped) return snapped;
-  const last = chain !== null ? P(chain) : null;
 
   // Maj : trait vertical
   if (ev.shiftKey && last) {
@@ -269,7 +315,7 @@ function computeHover(ev) {
     if (hit) return { p: new V3(last.x, last.y + snapStep(hit.y - last.y), last.z), type: 'free', axis: 'y' };
   }
 
-  const face = faceUnder();
+  const face = faceUnder(skipFaces);
   if (face) return { p: face.point.clone(), type: 'face', index: face.object.userData.face };
 
   // Sol, ou hauteur du dernier point
@@ -280,7 +326,7 @@ function computeHover(ev) {
 
   // Aligné : à la verticale d'un point existant
   for (let i = 0; i < model.v.length; i++) {
-    if (i === chain) continue;
+    if (skip.has(i)) continue;
     const q = new V3(model.v[i][0], hit.y, model.v[i][2]);
     const [x, y, z] = toScreen(q);
     if (z < 1 && Math.hypot(x - mx, y - my) < 10) return { p: q, type: 'align' };
@@ -307,7 +353,7 @@ function computeHover(ev) {
   // … et qui s'arrête pile à l'aplomb d'un point existant
   const [px, py] = toScreen(p);
   for (let i = 0; i < model.v.length; i++) {
-    if (i === chain) continue;
+    if (skip.has(i)) continue;
     const t = new V3(model.v[i][0] - last.x, 0, model.v[i][2] - last.z).dot(lock.d);
     if (Math.abs(t) < 1e-6) continue;
     const q = last.clone().addScaledVector(lock.d, t);
@@ -322,17 +368,21 @@ let tool = 'pencil';
 let chain = null; // dernier point du trait en cours
 let hover = null;
 let push = null; // épaississement en cours : { face, n, center, start, dist }
+let move = null; // déplacement en cours : { pc, base, delta }
+let grab = null; // point stratégique visé avant de déplacer
 let typed = ''; // longueur tapée au clavier
 let lastMouse = null;
 
 const HINTS = {
   pencil: 'Clic : poser un point · Tape une longueur puis Entrée pour un trait exact · Maj : trait vertical · Échap : arrêter · Revenir sur le 1er point crée une face',
   push: "Clic sur une face, bouge la souris, puis clic · Ou tape l'épaisseur puis Entrée · Échap : annuler",
+  move: 'Clic sur un point de la pièce, puis clic sur la destination · Ou tape une distance puis Entrée · Échap : annuler',
 };
 
 function setTool(t) {
   stopChain();
   cancelPush();
+  cancelMove();
   tool = t;
   document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === t));
   view.classList.toggle('pencil', t === 'pencil');
@@ -352,20 +402,24 @@ function label(at, text) {
 
 function onMove(ev) {
   if (tool === 'pencil') pencilMove(ev);
-  else pushMove(ev);
+  else if (tool === 'push') pushMove(ev);
+  else moveMove(ev);
+}
+
+function showCursor(h) {
+  const cur = $('#cursor');
+  const info = h && (SNAP_INFO[h.type] ?? AXIS_INFO[h.axis]);
+  cur.hidden = !info;
+  if (!info) return;
+  const [x, y] = toScreen(h.p);
+  const [text, color] = info;
+  Object.assign(cur.style, { left: x + 'px', top: y + 'px', borderColor: color });
+  $('#cursor-label').textContent = h.aligned ? text + ' · aligné' : text;
 }
 
 function pencilMove(ev) {
   hover = computeHover(ev);
-  const cur = $('#cursor');
-  const info = hover && (SNAP_INFO[hover.type] ?? AXIS_INFO[hover.axis]);
-  cur.hidden = !info;
-  if (info) {
-    const [x, y] = toScreen(hover.p);
-    const [text, color] = info;
-    Object.assign(cur.style, { left: x + 'px', top: y + 'px', borderColor: color });
-    $('#cursor-label').textContent = hover.aligned ? text + ' · aligné' : text;
-  }
+  showCursor(hover);
   const last = chain !== null && hover ? P(chain) : null;
   preview.visible = !!last;
   if (!last) return label(null);
@@ -416,7 +470,7 @@ function pushMove(ev) {
     pointer(ev);
     const f = faceUnder();
     const idx = f ? f.object.userData.face : -1;
-    if (idx !== hotFace) { hotFace = idx; rebuild(); }
+    if (!hotFaces.has(idx) || hotFaces.size !== 1) { hotFaces = new Set(idx >= 0 ? [idx] : []); rebuild(); }
     return;
   }
   push.dist = snapStep(alongNormal(ev) - push.start);
@@ -432,7 +486,7 @@ function pushClick(ev) {
   const face = f.object.userData.face;
   const { n, pts } = planeOf(model.f[face]);
   const center = pts.reduce((s, p) => s.add(p), new V3()).divideScalar(pts.length);
-  hotFace = -1;
+  hotFaces = new Set();
   push = { face, n, center, start: 0, dist: 0 };
   push.start = alongNormal(ev);
 }
@@ -457,11 +511,81 @@ function cancelPush() {
   rebuild();
 }
 
+// ---------- Déplacer ----------
+function moveMove(ev) {
+  if (!move) {
+    const [mx, my] = pointer(ev);
+    const f = faceUnder();
+    const v = f ? model.f[f.object.userData.face][0] : (nearestEdge(mx, my, 10) ? model.e[nearestEdge(mx, my, 10).index][0] : nearestVertex(mx, my, 12)?.index);
+    const pc = v !== undefined ? pieceOf(v) : null;
+    const pts = pc ? keyPoints(pc) : [];
+    let best = null, tol = 14;
+    for (const k of pts) {
+      const [x, y, z] = toScreen(k.p);
+      const d = Math.hypot(x - mx, y - my);
+      if (z < 1 && d < tol) { tol = d; best = k; }
+    }
+    grab = best && { pc, base: best.p };
+    showMarkers(pts);
+    showCursor(best);
+    const faces = pc ? pc.faces : new Set();
+    if ([...faces].join() !== [...hotFaces].join()) { hotFaces = faces; rebuild(); }
+    return;
+  }
+  hover = computeHover(ev, move.base, move.pc.verts, move.pc.faces);
+  if (!hover) return;
+  move.delta = hover.p.clone().sub(move.base);
+  showCursor(hover);
+  rebuild(translated(model, move.pc.verts, move.delta));
+  preview.visible = true;
+  preview.geometry.setFromPoints([move.base, hover.p]);
+  preview.material.color.setHex(AXIS_COLORS[hover.axis] ?? 0x1b1d22);
+  label(move.base.clone().lerp(hover.p, 0.5), show(move.delta.length()));
+}
+
+function moveClick() {
+  if (move) return finishMove(move.delta);
+  if (!grab) return;
+  move = { ...grab, delta: new V3() };
+  hotFaces = new Set();
+  showMarkers([]);
+}
+
+function finishMove(delta) {
+  const { pc } = move;
+  move = null;
+  typed = '';
+  preview.visible = false;
+  label(null);
+  if (delta.lengthSq() > 1e-12) {
+    model = translated(model, pc.verts, delta);
+    commit();
+  }
+  rebuild();
+  if (lastMouse) onMove(lastMouse);
+}
+
+function cancelMove() {
+  typed = '';
+  grab = null;
+  showMarkers([]);
+  hotFaces = new Set();
+  if (!move) return;
+  move = null;
+  preview.visible = false;
+  label(null);
+  rebuild();
+}
+
 // Longueur tapée au clavier + Entrée
 function applyTyped() {
   const len = parseFloat(typed.replace(',', '.')) / UNITS[unit].perCm;
   if (!(len > 0)) { typed = ''; return lastMouse && onMove(lastMouse); }
   if (tool === 'push' && push) return finishPush(len * (Math.sign(push.dist) || 1));
+  if (tool === 'move' && move) {
+    if (move.delta.lengthSq() < 1e-12) return toast('Bouge la souris dans la direction voulue, puis tape la distance');
+    return finishMove(move.delta.clone().normalize().multiplyScalar(len));
+  }
   if (tool !== 'pencil' || chain === null || !hover) return;
   const last = P(chain);
   const dir = hover.p.clone().sub(last);
@@ -476,10 +600,26 @@ canvas.addEventListener('pointerleave', () => { lastMouse = null; $('#cursor').h
 canvas.addEventListener('pointerup', (e) => {
   if (e.button !== 0 || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
   down = null;
-  tool === 'pencil' ? pencilClick(e) : pushClick(e);
+  if (tool === 'pencil') pencilClick(e);
+  else if (tool === 'push') pushClick(e);
+  else moveClick();
 });
 canvas.addEventListener('dblclick', () => tool === 'pencil' && stopChain());
 document.querySelectorAll('[data-tool]').forEach((b) => (b.onclick = () => setTool(b.dataset.tool)));
+
+// ---------- Exporter en STL ----------
+$('#btn-export').onclick = async () => {
+  const geos = model.f.map((loop) => faceGeometry(loop, model)).filter(Boolean);
+  if (!geos.length) return toast("Rien à exporter : dessine d'abord une face");
+  const g = new THREE.Group();
+  geos.forEach((geo) => g.add(new THREE.Mesh(geo)));
+  g.rotation.x = Math.PI / 2; // les imprimantes 3D ont l'axe Z vers le haut
+  g.scale.setScalar(10); // le fichier STL est en millimètres
+  g.updateMatrixWorld(true);
+  const data = new STLExporter().parse(g, { binary: true }).buffer;
+  const p = await api.saveFile({ name: 'modele.stl', filters: [{ name: 'STL (impression 3D)', extensions: ['stl'] }], data });
+  if (p) toast('Exporté : ' + p);
+};
 
 // ---------- Paramètres ----------
 const settings = $('#settings');
@@ -510,7 +650,7 @@ function restore(snap) {
   rebuild();
   if (lastMouse) onMove(lastMouse);
 }
-const undo = () => { stopChain(); cancelPush(); if (step > 0) restore(history[--step]); };
+const undo = () => { stopChain(); cancelPush(); cancelMove(); if (step > 0) restore(history[--step]); };
 const redo = () => step < history.length - 1 && restore(history[++step]);
 
 // ---------- Clavier ----------
@@ -521,7 +661,7 @@ addEventListener('keydown', (e) => {
   if (e.ctrlKey && k === 'z') return e.preventDefault(), e.shiftKey ? redo() : undo();
   if (e.ctrlKey && k === 'y') return e.preventDefault(), redo();
   if (e.ctrlKey) return;
-  const typing = (tool === 'pencil' && chain !== null) || (tool === 'push' && push);
+  const typing = (tool === 'pencil' && chain !== null) || (tool === 'push' && push) || (tool === 'move' && move);
   if (typing && /^[0-9]$/.test(e.key)) { typed += e.key; return lastMouse && onMove(lastMouse); }
   if (typing && (e.key === ',' || e.key === '.') && !/[,.]/.test(typed)) { typed += ','; return lastMouse && onMove(lastMouse); }
   if (typed && k === 'backspace') { typed = typed.slice(0, -1); return lastMouse && onMove(lastMouse); }
@@ -529,9 +669,10 @@ addEventListener('keydown', (e) => {
   if (MOVE_KEYS[k]) return e.preventDefault(), held.add(k);
   if (k === 'l') setTool('pencil');
   else if (k === 'p') setTool('push');
+  else if (k === 'm') setTool('move');
   else if (k === 'escape') {
     if (typed) { typed = ''; if (lastMouse) onMove(lastMouse); }
-    else { stopChain(); cancelPush(); }
+    else { stopChain(); cancelPush(); cancelMove(); }
   }
 });
 addEventListener('keyup', (e) => {
