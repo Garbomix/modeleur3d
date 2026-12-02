@@ -43,8 +43,9 @@ npm run dist    (fabrique l'installeur dans le dossier dist\)
 | Action | Comment |
 |---|---|
 | Ajouter une forme | Boutons en haut à gauche |
-| Tourner la vue | Clic gauche + glisser dans le vide |
+| Tourner la vue | Clic droit + glisser |
 | Déplacer la vue | Clic molette + glisser |
+| Avancer / reculer / côtés | Z Q S D ou les flèches |
 | Zoomer | Molette |
 | Sélectionner | Clic sur un objet (Maj + clic pour plusieurs) |
 | Déplacer / Tourner / Taille | W / E / R, puis tirer sur les flèches |
