@@ -42,3 +42,8 @@ body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto auto 1f
 
 /* Barre d'état */
 #status { display: flex; justify-content: space-between; gap: 16px; padding: 3px 10px; background: #f0f0f0; border-top: 1px solid #cfcfcf; color: #555; font-size: 11px; }
+#selbox { position: absolute; border: 1px solid #4f8cff; background: #4f8cff22; pointer-events: none; }
+#selbox[hidden], #ctxmenu[hidden] { display: none; }
+#ctxmenu { position: absolute; z-index: 30; min-width: 150px; padding: 4px 0; background: #fff; border: 1px solid #cfcfcf; border-radius: 6px; box-shadow: 0 6px 20px #0004; }
+#ctxmenu button { display: block; width: 100%; padding: 6px 14px; border: 0; background: none; font: inherit; text-align: left; color: #c62828; cursor: default; }
+#ctxmenu button:hover { background: #fdecea; }
