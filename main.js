@@ -3,7 +3,10 @@ const { autoUpdater } = require('electron-updater');
 const fs = require('fs');
 const path = require('path');
 
-function createWindow() {
+// Fichier .m3d passé au lancement (double-clic dans l'Explorateur)
+const projectArg = (argv) => argv.slice(1).find((a) => /\.m3d$/i.test(a) && fs.existsSync(a));
+
+function createWindow(file) {
   const win = new BrowserWindow({
     width: 1400, height: 900, backgroundColor: '#2a2c33',
     icon: path.join(__dirname, 'icon.ico'),
@@ -13,6 +16,7 @@ function createWindow() {
   win.loadFile('index.html');
   win.webContents.on('did-finish-load', () => {
     win.webContents.send('version', app.getVersion());
+    if (typeof file === 'string') win.webContents.send('open-path', { path: file, data: fs.readFileSync(file, 'utf8') });
     if (app.isPackaged && BrowserWindow.getAllWindows().length === 1) autoUpdater.checkForUpdates().catch(() => {});
   });
 }
@@ -45,7 +49,12 @@ ipcMain.handle('open-file', async (e) => {
   });
   return canceled ? null : { path: filePaths[0], data: fs.readFileSync(filePaths[0], 'utf8') };
 });
-ipcMain.on('new-window', createWindow);
+ipcMain.on('new-window', () => createWindow());
 
-app.whenReady().then(createWindow);
+// Un seul logiciel ouvert : un double-clic sur un autre projet l'ouvre dans une nouvelle fenêtre
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', (_e, argv) => createWindow(projectArg(argv)));
+  app.whenReady().then(() => createWindow(projectArg(process.argv)));
+}
 app.on('window-all-closed', () => app.quit());
