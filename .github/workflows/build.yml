@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+concurrency: release
 jobs:
   build:
     runs-on: windows-latest
@@ -15,10 +16,12 @@ jobs:
         with:
           node-version: 22
       - run: npm install
-      - run: npm run publish
+      - run: npm run dist
+      - name: Publier la version
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Rendre la version publique
-        run: gh release edit "v$((Get-Content package.json | ConvertFrom-Json).version)" --draft=false --latest
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v="v$(node -p "require('./package.json').version")"
+          gh release view "$v" > /dev/null 2>&1 || gh release create "$v" --target "$GITHUB_SHA" --title "${v#v}" --notes "Version ${v#v}" --latest
+          gh release upload "$v" dist/modeleur3d-Setup-*.exe dist/modeleur3d-Setup-*.blockmap dist/latest.yml --clobber
