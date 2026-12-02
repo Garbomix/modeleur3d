@@ -1,7 +1,7 @@
 {
   "name": "modeleur3d",
   "productName": "Modeleur 3D",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Logiciel de modélisation 3D",
   "main": "main.js",
   "scripts": {
@@ -40,7 +40,16 @@
       "oneClick": false,
       "perMachine": true,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "${name}-Setup-${version}.${ext}"
+      "artifactName": "${name}-Setup-${version}.${ext}",
+      "installerIcon": "icon.ico",
+      "uninstallerIcon": "icon.ico",
+      "installerSidebar": "build/installerSidebar.bmp",
+      "uninstallerSidebar": "build/installerSidebar.bmp",
+      "installerHeader": "build/installerHeader.bmp",
+      "include": "build/installer.nsh",
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Modeleur 3D"
     },
     "publish": {
       "provider": "github",
