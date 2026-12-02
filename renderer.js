@@ -128,6 +128,7 @@ renderer.setAnimationLoop(() => {
   grid.material.uniforms.uFade.value = axisFade.uFade.value = Math.max(40, dist * 6);
   grid.material.uniforms.uCenter.value.copy(orbit.target);
   axisFade.uCenter.value.copy(orbit.target);
+  if (marks.length) placeMarkers();
   renderer.render(scene, camera);
 });
 
@@ -516,6 +517,13 @@ function setPreview(a, b, axis) {
 const marksEl = Object.assign(document.createElement('div'), { id: 'marks' });
 view.append(marksEl);
 let marks = [];
+// Recale les pastilles à chaque image (zoom, rotation, déplacement de la vue)
+function placeMarkers() {
+  [...marksEl.children].forEach((el, k) => {
+    const [x, y, z] = toScreen(marks[k].p);
+    Object.assign(el.style, { left: x + 'px', top: y + 'px', display: z < 1 ? '' : 'none' });
+  });
+}
 function showMarkers(pts) {
   marks = pts;
   marksEl.replaceChildren(...pts.map((k) => {
@@ -707,6 +715,7 @@ let move = null; // déplacement en cours : { pc, base, delta }
 let grab = null; // point stratégique visé avant de déplacer
 let typed = ''; // longueur tapée au clavier
 let lastMouse = null;
+orbit.addEventListener('change', () => lastMouse && onMove(lastMouse)); // zoom ou rotation sans bouger la souris
 
 const HINTS = {
   select: 'Clic : choisir une face ou un trait · Maj+clic : en ajouter · Glisser : sélectionner une zone · Clic droit : Supprimer',
@@ -1114,14 +1123,44 @@ function openContext(ev) {
   Object.assign(ctxEl.style, { left: ev.clientX - r.left + 'px', top: ev.clientY - r.top + 'px' });
   ctxEl.hidden = false;
 }
+// Supprimer : un trait entre deux faces du même plan les fusionne en une seule face ;
+// un trait en bord de face (ou entre deux plans différents) emporte les faces qui l'utilisent.
 function deleteSelection() {
   ctxEl.hidden = true;
   const gone = [...sel.edges].map((i) => model.e[i]);
-  const uses = (loop) => gone.some(([a, b]) => loop.some((v, k) => { const w = loop[(k + 1) % loop.length]; return (v === a && w === b) || (v === b && w === a); }));
-  const keep = model.f.map((loop, i) => !sel.faces.has(i) && !uses(loop));
+  const usesEdge = (loop, [a, b]) => loop.some((v, k) => { const w = loop[(k + 1) % loop.length]; return (v === a && w === b) || (v === b && w === a); });
+  const usersOf = (ed) => model.f.flatMap((l, i) => ([l, ...model.h[i]].some((x) => usesEdge(x, ed)) ? [i] : []));
+  const samePlane = (i, j) => {
+    const p = planeOf(model.f[i]), q = planeOf(model.f[j]);
+    return p && q && Math.abs(Math.abs(p.n.dot(q.n)) - 1) < 1e-6 && Math.abs(p.n.dot(q.pts[0]) - p.n.dot(p.pts[0])) < 1e-3;
+  };
+  const drop = new Set(sel.faces), merged = new Set();
+  for (const ed of gone) {
+    const users = usersOf(ed);
+    if (users.length === 2 && samePlane(users[0], users[1])) users.forEach((i) => merged.add(i));
+    else users.forEach((i) => drop.add(i));
+  }
+  // Un point à l'intérieur de chaque face fusionnée, pour retrouver la grande zone ensuite
+  const probes = [...merged].filter((i) => !drop.has(i)).map((i) => {
+    const { n, pts } = planeOf(model.f[i]);
+    const { u, w } = frame(n);
+    const at = (k) => { const p = P(k); return new THREE.Vector2(p.dot(u), p.dot(w)); };
+    const c = interiorPoint({ loop: model.f[i], holes: model.h[i] }, at);
+    return { n, d: n.dot(pts[0]), p: u.clone().multiplyScalar(c.x).addScaledVector(w, c.y).addScaledVector(n, n.dot(pts[0])) };
+  });
+  const keep = model.f.map((_, i) => !drop.has(i) && !merged.has(i));
   model.f = model.f.filter((_, i) => keep[i]);
-  model.h = model.h.filter((_, i) => keep[i]).map((hs) => hs.filter((h) => !uses(h)));
+  model.h = model.h.filter((_, i) => keep[i]);
   model.e = model.e.filter((_, i) => !sel.edges.has(i));
+  for (const pr of probes) {
+    const on = (i) => Math.abs(pr.n.dot(P(i)) - pr.d) < 1e-3;
+    const { regions, at } = regionsIn({ n: pr.n, d: pr.d }, on);
+    const { u, w } = frame(pr.n);
+    const pt = new THREE.Vector2(pr.p.dot(u), pr.p.dot(w));
+    const r = regions.find((r) => insidePoly(pt, r.loop.map(at)) && !r.holes.some((h) => insidePoly(pt, h.map(at))));
+    const key = (l) => [...l].sort((x, y) => x - y).join();
+    if (r && !model.f.some((l) => key(l) === key(r.loop))) { model.f.push(r.loop); model.h.push(r.holes); }
+  }
   sel.faces.clear();
   sel.edges.clear();
   hotFaces = new Set();
@@ -1162,7 +1201,7 @@ canvas.addEventListener('pointermove', (e) => {
   }
   onMove(lastMouse);
 });
-canvas.addEventListener('pointerleave', () => { lastMouse = null; $('#cursor').hidden = true; });
+canvas.addEventListener('pointerleave', () => { lastMouse = null; $('#cursor').hidden = true; if (tool === 'move' && !move) showMarkers([]); });
 canvas.addEventListener('pointerup', (e) => {
   if (box) { down = null; return finishBox(e); }
   if (!down || down[2] !== e.button || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return (down = null);
@@ -1203,7 +1242,11 @@ function newProject() {
 async function openProject() {
   if (!confirmLoss()) return;
   const res = await api.openFile();
-  if (!res) return;
+  if (res) loadProject(res);
+}
+
+// Charge un projet { path, data } (menu Ouvrir ou double-clic sur un fichier .m3d)
+function loadProject(res) {
   let data;
   try { data = JSON.parse(res.data); } catch { return toast("Ce fichier n'est pas un projet Modeleur 3D"); }
   if (data.format !== 'modeleur3d' || data.version !== 2) return toast("Ce fichier n'est pas un projet Modeleur 3D compatible");
@@ -1216,6 +1259,8 @@ async function openProject() {
   dirty = false;
   updateTitle();
 }
+
+api.onOpenPath?.(loadProject);
 
 async function saveProject(askWhere) {
   const p = await api.saveFile({
