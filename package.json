@@ -7,7 +7,7 @@
   "scripts": {
     "bundle": "esbuild renderer.js --bundle --format=esm --outfile=dist-renderer/renderer.js",
     "start": "npm run bundle && electron .",
-    "dist": "npm run bundle && electron-builder --win",
+    "dist": "npm run bundle && electron-builder --win --publish never",
     "publish": "npm run bundle && electron-builder --win --publish always"
   },
   "dependencies": {
@@ -36,7 +36,8 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "${name}-Setup-${version}.${ext}"
     },
     "publish": {
       "provider": "github",
