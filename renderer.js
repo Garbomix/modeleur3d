@@ -1172,9 +1172,8 @@ function cancelRotate() {
 let comp = null; // rond en cours : { c, n, stage: 1 (rayon) puis 2 (angle), u, v, r, raw, prev, sweep }
 let compGrab = null; // centre visé avant le premier clic
 let segments = 24; // nombre de segments d'un rond complet (molette)
-const arcLine = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x14161b, depthTest: false, transparent: true }));
-arcLine.renderOrder = 3;
-arcLine.frustumCulled = false;
+const arcHalo = previewLine(0xffffff, 6, 0.6, 1), arcCore = previewLine(0x14161b, 2.5, 1, 2); // même style que le trait du crayon
+const arcLine = new THREE.Group().add(arcHalo, arcCore);
 arcLine.visible = false;
 scene.add(arcLine);
 
@@ -1229,7 +1228,10 @@ function compassMove(ev) {
   const full = false;
   arcLine.visible = true;
   const pts = comp.sweep ? arcPoints(full) : [comp.c.clone().addScaledVector(comp.u, comp.r)];
-  arcLine.geometry.setFromPoints(pts.length > 1 ? pts : [pts[0], pts[0]]);
+  for (const l of [arcHalo, arcCore]) {
+    l.geometry.dispose(); // nouvelle géométrie : le nombre de points change à chaque mouvement
+    l.geometry = new LineGeometry().setPositions((pts.length > 1 ? pts : [pts[0], pts[0]]).flatMap((q) => [q.x, q.y, q.z]));
+  }
   setPreview(comp.c, pts.at(-1));
   const segs = pts.length - 1;
   label(pts.at(-1), `${Math.abs(comp.sweep)}°${snap ? ' ✓' : ''} · ${segs} segment${segs > 1 ? 's' : ''} (molette)`);
