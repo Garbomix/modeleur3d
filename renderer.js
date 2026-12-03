@@ -10,11 +10,10 @@ const api = window.api;
 const V3 = THREE.Vector3;
 
 // ---------- Unités (en interne : 1 = 1 cm) ----------
-const UNITS = { mm: { perCm: 10, snap: 0.1 }, cm: { perCm: 1, snap: 0.5 } };
+const UNITS = { mm: { perCm: 10 }, cm: { perCm: 1 } };
 let unit = 'mm';
 try { if (UNITS[localStorage.getItem('unite')]) unit = localStorage.getItem('unite'); } catch {}
 const show = (cm) => `${String(+(cm * UNITS[unit].perCm).toFixed(2)).replace('.', ',')} ${unit}`;
-const snapStep = (x) => Math.round(x / UNITS[unit].snap) * UNITS[unit].snap;
 
 // ---------- Scène ----------
 const view = $('#viewport');
@@ -733,7 +732,7 @@ function onDirection(last, mx, my, skip, dirs, tol) {
     const dist = Math.hypot(x - mx, y - my);
     if (z >= 1 || dist >= tol) continue;
     tol = dist;
-    best = { p: last.clone().addScaledVector(c.d, snapStep(t0)), type: 'free', axis: c.axis, d: c.d };
+    best = { p: last.clone().addScaledVector(c.d, t0), type: 'free', axis: c.axis, d: c.d };
   }
   if (!best) return null;
   // … et qui s'arrête pile au niveau d'un point existant
@@ -799,8 +798,6 @@ function computeHover(ev, last = chain !== null ? P(chain) : null, skip = new Se
   // Sol, ou hauteur du dernier point
   const hit = ray.ray.intersectPlane(new THREE.Plane(new V3(0, 1, 0), -(last ? last.y : 0)), new V3());
   if (!hit) return null;
-  hit.x = snapStep(hit.x);
-  hit.z = snapStep(hit.z);
 
   // Aligné : à la verticale d'un point existant
   for (let i = 0; i < model.v.length; i++) {
@@ -827,9 +824,9 @@ const HINTS = {
   select: 'Clic : choisir une face ou un trait · Maj+clic : en ajouter · Glisser : sélectionner une zone · Clic droit : Supprimer',
   pencil: "Clic : poser un point · Suis un axe (rouge, vert, bleu) pour tracer droit · Maj : bloquer l'axe · Tape une longueur puis Entrée · Échap : arrêter · Un contour fermé crée une face",
   push: "Clic sur une face, bouge la souris, puis clic · Ou tape l'épaisseur puis Entrée · Échap : annuler",
-  rotate: "Clic sur une pièce : pivot (sur une face, on tourne dans le plan de la face) · 2e clic : direction de départ · 3e clic : angle (aimanté sur 45° et 90°, sinon degré par degré · Ctrl : sans aimant) · Ou tape un angle puis Entrée · Échap : annuler",
-  compass: 'Clic : centre du rond · 2e clic : rayon (molette : nombre de segments) · 3e clic : fin de l’arc (aimanté sur 45°, 90°, 180°…) · Double-clic : rond complet · Tape une valeur puis Entrée · Échap : annuler',
-  measure: 'Survole un trait ou une face pour voir sa mesure · Clic sur un point puis sur un autre : distance entre les deux · Échap : effacer',
+  rotate: "Clic sur une pièce : pivot (sur une face, on tourne dans le plan de la face) · 2e clic : direction de départ · 3e clic : angle (tourne par pas de 15° · Alt enfoncé : rotation libre) · Ou tape un angle puis Entrée · Échap : annuler",
+  compass: 'Clic : point A (centre) · Clic : point B (rayon) · Puis tourne la souris autour : l’arc suit, il se ferme tout seul quand tu fais le tour · Clic : arrêter l’arc · Molette : nombre de segments · Échap : annuler',
+  measure: 'Clic sur un point A, puis clic sur un point B : la distance s’affiche · Échap : effacer',
   move: 'Clic sur un point de la pièce, puis clic sur la destination · Ou tape une distance puis Entrée · Échap : annuler',
 };
 
@@ -935,7 +932,7 @@ function pushMove(ev) {
   const raw = alongNormal(ev) - push.start;
   const tol = camera.position.distanceTo(push.center) * 0.015;
   const level = push.levels.reduce((best, l) => (Math.abs(l - raw) < Math.abs((best ?? Infinity) - raw) && Math.abs(l - raw) < tol ? l : best), null);
-  push.dist = level ?? snapStep(raw);
+  push.dist = level ?? raw;
   rebuild(extruded(model, push.face, push.n, push.dist));
   label(push.center.clone().addScaledVector(push.n, push.dist / 2), show(Math.abs(push.dist)) + (level !== null ? ' · au niveau d’une face' : ''));
 }
@@ -1116,12 +1113,10 @@ function rotateMove(ev) {
   setPreview(rot.pivot, tip, null);
   if (!rot.ref) return label(tip, 'Clic : direction de départ');
   let a = THREE.MathUtils.radToDeg(Math.atan2(rot.n.dot(new V3().crossVectors(rot.ref, rot.v)), rot.ref.dot(rot.v)));
-  const k45 = Math.round(a / 45) * 45;
-  const snap = !ev.ctrlKey && Math.abs(a - k45) <= 3; // aimanté sur 0, 45, 90, 135, 180°… sinon degré par degré
-  a = snap ? k45 : Math.round(a);
+  a = ev.altKey ? Math.round(a * 10) / 10 : Math.round(a / 15) * 15; // par pas de 15°, Alt : libre
   rot.angle = a;
   rebuild(rotated(model, rot.pc.verts, rot.pivot, rot.n, a));
-  label(tip, `${a}°${snap ? ' ✓' : ''}`);
+  label(tip, `${String(a).replace('.', ',')}°${ev.altKey ? ' · libre' : ''}`);
 }
 
 function rotateClick() {
@@ -1217,26 +1212,27 @@ function compassMove(ev) {
     if (w.lengthSq() < 1e-12) return;
     comp.u = w.clone().normalize();
     comp.v = new V3().crossVectors(comp.n, comp.u);
-    comp.r = snapStep(w.length());
-    const pts = arcPoints(true);
-    arcLine.geometry.setFromPoints(pts);
-    arcLine.visible = true;
-    setPreview(comp.c, pts[0]);
-    return label(comp.c.clone().lerp(pts[0], 0.5), `Rayon ${show(comp.r)} · ${segments} segments`);
+    comp.r = w.length();
+    const b = comp.c.clone().addScaledVector(comp.u, comp.r);
+    arcLine.visible = false;
+    setPreview(comp.c, b);
+    return label(comp.c.clone().lerp(b, 0.5), `Rayon ${show(comp.r)}`);
   }
   // Angle parcouru depuis le point de départ (on peut faire plusieurs fois le tour : il s'arrête à 360°)
   const a = THREE.MathUtils.radToDeg(Math.atan2(w.dot(comp.v), w.dot(comp.u)));
   comp.raw = THREE.MathUtils.clamp(comp.raw + ((a - comp.prev + 540) % 360) - 180, -360, 360);
   comp.prev = a;
   const k45 = Math.round(comp.raw / 45) * 45;
-  const snap = !ev.ctrlKey && Math.abs(comp.raw - k45) <= 4;
+  const snap = !ev.altKey && Math.abs(comp.raw - k45) <= 3;
   comp.sweep = snap ? k45 : Math.round(comp.raw);
-  const full = Math.abs(comp.sweep) >= 360;
+  if (Math.abs(comp.raw) >= 359.5) return finishArc(true); // tour complet : le rond se ferme tout seul
+  const full = false;
+  arcLine.visible = true;
   const pts = comp.sweep ? arcPoints(full) : [comp.c.clone().addScaledVector(comp.u, comp.r)];
   arcLine.geometry.setFromPoints(pts.length > 1 ? pts : [pts[0], pts[0]]);
   setPreview(comp.c, pts.at(-1));
   const segs = pts.length - 1;
-  label(pts.at(-1), full ? `Rond complet · ${segments} segments` : `${Math.abs(comp.sweep)}°${snap ? ' ✓' : ''} · ${segs} segment${segs > 1 ? 's' : ''}`);
+  label(pts.at(-1), `${Math.abs(comp.sweep)}°${snap ? ' ✓' : ''} · ${segs} segment${segs > 1 ? 's' : ''} (molette)`);
 }
 
 function compassClick() {
@@ -1290,26 +1286,6 @@ view.addEventListener('wheel', (e) => {
 
 // ---------- Mètre ----------
 let tape = null; // mesure en cours : { a, b, text }
-const showArea = (cm2) => `${String(+(cm2 * UNITS[unit].perCm ** 2).toFixed(2)).replace('.', ',')} ${unit}²`;
-
-function faceArea(i) {
-  const g = faceGeometry(model.f[i], model, model.h[i]);
-  if (!g) return 0;
-  const pos = g.attributes.position, idx = g.index.array;
-  let s = 0;
-  for (let k = 0; k < idx.length; k += 3) {
-    const [A, B, C] = [0, 1, 2].map((j) => new V3().fromBufferAttribute(pos, idx[k + j]));
-    s += B.sub(A).cross(C.sub(A)).length() / 2;
-  }
-  g.dispose();
-  return s;
-}
-
-function setHot(idx) {
-  const faces = new Set(idx >= 0 ? [idx] : []);
-  if ([...faces].join() !== [...hotFaces].join()) { hotFaces = faces; rebuild(); }
-}
-
 function measureMove(ev) {
   if (tape?.b) return label(tape.a.clone().lerp(tape.b, 0.5), tape.text);
   const h = computeHover(ev, tape?.a ?? null, new Set());
@@ -1320,19 +1296,8 @@ function measureMove(ev) {
     tape.p = h.p;
     return label(tape.a.clone().lerp(h.p, 0.5), show(tape.a.distanceTo(h.p)));
   }
-  // Survol : longueur du trait ou surface de la face
-  const [mx, my] = pointer(ev);
-  const e = h?.type === 'vertex' ? null : nearestEdge(mx, my, 8);
-  if (e) {
-    const [a, b] = model.e[e.index];
-    setHot(-1);
-    setPreview(P(a), P(b), 'par');
-    return label(P(a).lerp(P(b), 0.5), `Trait : ${show(P(a).distanceTo(P(b)))}`);
-  }
   preview.visible = false;
-  const f = faceUnder();
-  setHot(f ? f.object.userData.face : -1);
-  label(f ? f.point : null, f ? `Face : ${showArea(faceArea(f.object.userData.face))}` : '');
+  label(null);
 }
 
 function measureClick() {
@@ -1340,23 +1305,22 @@ function measureClick() {
     const h = lastMouse && computeHover(lastMouse, null, new Set());
     preview.visible = false;
     tape = h ? { a: h.p.clone() } : null;
-    setHot(-1);
+    showMarkers(tape ? [{ p: tape.a, type: 'vertex' }] : []); // point A
     return lastMouse && onMove(lastMouse);
   }
   if (!tape.p) return;
   tape.b = tape.p.clone();
-  const d = tape.b.clone().sub(tape.a);
-  const parts = [['X', d.x], ['Y', d.y], ['Z', d.z]].filter(([, x]) => Math.abs(x) > 1e-4);
-  tape.text = show(d.length()) + (parts.length > 1 ? ` (${parts.map(([k, x]) => `${k} ${show(Math.abs(x))}`).join(' · ')})` : '');
+  tape.text = show(tape.a.distanceTo(tape.b));
+  showMarkers([{ p: tape.a, type: 'vertex' }, { p: tape.b, type: 'vertex' }]);
   label(tape.a.clone().lerp(tape.b, 0.5), tape.text);
 }
 
 function cancelMeasure() {
-  if (tool !== 'measure' && !tape) return;
+  if (!tape) return;
   tape = null;
+  showMarkers([]);
   preview.visible = false;
   label(null);
-  if (hotFaces.size) { hotFaces = new Set(); rebuild(); }
 }
 
 // ---------- Sélection ----------
@@ -1508,7 +1472,7 @@ canvas.addEventListener('pointerdown', (e) => {
   down = [e.clientX, e.clientY, e.button];
 });
 canvas.addEventListener('pointermove', (e) => {
-  lastMouse = { clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey };
+  lastMouse = { clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey, altKey: e.altKey };
   if (tool === 'select' && down?.[2] === 0 && !box && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) {
     const r = canvas.getBoundingClientRect();
     box = { x1: down[0] - r.left, y1: down[1] - r.top };
@@ -1663,6 +1627,7 @@ addEventListener('keydown', (e) => {
   if (e.target.matches('input, select')) return;
   const k = e.key.toLowerCase();
   if (k === 'shift' && lastMouse) return onMove({ ...lastMouse, shiftKey: (lastMouse.shiftKey = true) });
+  if (k === 'alt') { e.preventDefault(); return lastMouse && onMove({ ...lastMouse, altKey: (lastMouse.altKey = true) }); }
   if (e.ctrlKey && k === 'z') return e.preventDefault(), e.shiftKey ? redo() : undo();
   if (e.ctrlKey && k === 'y') return e.preventDefault(), redo();
   if (e.ctrlKey && k === 's') return e.preventDefault(), saveProject(e.shiftKey);
@@ -1691,6 +1656,7 @@ addEventListener('keyup', (e) => {
   const k = e.key.toLowerCase();
   held.delete(k);
   if (k === 'shift' && lastMouse) onMove({ ...lastMouse, shiftKey: (lastMouse.shiftKey = false) });
+  if (k === 'alt') { e.preventDefault(); if (lastMouse) onMove({ ...lastMouse, altKey: (lastMouse.altKey = false) }); }
 });
 
 // ---------- Messages ----------
