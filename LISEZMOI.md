@@ -30,15 +30,15 @@ npm run dist    (fabrique l'installeur dans le dossier dist\)
 | Menu **Fichier** | Nouveau (Ctrl+N), Nouvelle fenêtre, Ouvrir… (Ctrl+O), Enregistrer (Ctrl+S : réécrit le même fichier), Enregistrer sous… (Ctrl+Maj+S), Exporter STL…. Un **double-clic sur un fichier `.m3d`** l'ouvre directement |
 | Sélection | Icône ✋ ou **Espace** : clic sur une face ou un trait, **Maj+clic** pour en ajouter, **glisser** pour sélectionner une zone, **clic droit → Supprimer**. Supprimer le trait entre deux faces du même plan les **fusionne** ; supprimer un trait de bord supprime la face |
 | Crayon | Icône ✏ ou touche **L** |
-| Tracer un trait | Clic gauche pour chaque point |
+| Tracer un trait | Clic gauche pour chaque point (le tracé est libre, pas bloqué au mm) |
 | Trait d'une longueur exacte | Commence le trait, oriente la souris, **tape la longueur** (ex. `30`) puis **Entrée** |
 | Trait vertical | Maintenir **Maj** |
 | Arrêter le trait | **Échap** ou double-clic |
 | Créer une face | Revenir cliquer sur un point déjà posé : le contour fermé se remplit (il doit être plat) |
 | Épaissir | Icône ⬆ ou touche **P** : clic sur une face, bouge la souris, clic. Ou **tape l'épaisseur** puis **Entrée**. Vers l'extérieur le volume grandit, vers l'intérieur il se **creuse**. La face s'aimante **au niveau des autres faces** : enfoncée jusqu'à la face d'en face, elle fait un **trou** ; ramenée au niveau d'une face voisine, la bosse disparaît |
-| Pivoter | Icône ↻ ou touche **R** : clic sur un point de la pièce (pivot), clic pour la direction de départ, clic pour l'angle. Aimanté sur **45°, 90°, 135°, 180°…**, sinon **degré par degré** (Ctrl : sans aimant). Ou **tape l'angle** puis **Entrée** |
-| Compas (ronds, arcs) | Icône compas ou touche **C** : clic au centre, clic pour le rayon (la **molette** change le nombre de segments), puis tourne autour et clic pour finir l'arc (demi-cercle = 180°, aimanté tous les 45°). **Double-clic** au rayon : rond complet. Tape le rayon ou l'angle puis **Entrée** |
-| Mètre | Icône mètre ou touche **T** : survole un trait (sa longueur) ou une face (sa surface). Clic sur un point puis sur un autre : la distance entre les deux |
+| Pivoter | Icône ↻ ou touche **R** : clic sur un point de la pièce (pivot), clic pour la direction de départ, clic pour l'angle. Tourne **par pas de 15°** ; garde **Alt** enfoncé pour tourner **librement**. Ou **tape l'angle** puis **Entrée** |
+| Compas (ronds, arcs) | Icône compas ou touche **C** : clic sur le **point A** (centre), clic sur le **point B** (rayon), puis tourne la souris autour : l'arc suit ton geste et **se ferme tout seul en rond** quand tu as fait le tour. Clic avant pour garder un arc (demi-cercle = 180°). **Molette** : nombre de segments. Tape le rayon ou l'angle puis **Entrée** |
+| Mètre | Icône mètre ou touche **T** : clic sur un **point A**, puis sur un **point B** : la distance s'affiche (les points s'accrochent aux coins, milieux, arêtes et faces) |
 | Déplacer une pièce | Icône ✥ ou touche **M** : survole la pièce, ses points s'affichent (vert : coins, turquoise : milieux, bleu : centres des faces). Clic sur un point, puis clic sur la destination (elle s'accroche aux points des autres pièces). Ou **tape une distance** puis **Entrée** |
 | Exporter pour l'impression 3D | **Fichier → Exporter STL…** (fichier en mm, axe Z vers le haut) |
 | Unités | Menu **Paramètres → Unités** : millimètres (par défaut) ou centimètres |
