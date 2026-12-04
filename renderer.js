@@ -4,6 +4,9 @@ import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 const $ = (s) => document.querySelector(s);
 const api = window.api;
@@ -101,6 +104,7 @@ new ResizeObserver(() => {
   camera.updateProjectionMatrix();
   previewHalo.material.resolution.set(w, h);
   previewCore.material.resolution.set(w, h);
+  fatMats.forEach((m) => m.resolution.set(w, h));
 }).observe(view);
 
 // Déplacement au clavier : Z Q S D ou flèches
@@ -481,13 +485,18 @@ function resolvePlane(pl) {
 // Épaissir : copie du modèle où la face fi est tirée (ou enfoncée) de d le long de sa normale.
 // Comme dans SketchUp : une face posée sur un volume disparaît (le volume grandit ou se creuse),
 // et une face enfoncée jusqu'à la face d'en face fait un trou.
-function extruded(src, fi, n, d) {
+// La face fi est-elle posée sur un volume (d'un côté ou de l'autre) ?
+function faceOnSolid(fi, n) {
+  const pt = facePoint(fi);
+  return !!pt && [1, -1].some((k) => insideSolid(pt.clone().addScaledVector(n, k * 1e-3), n.clone().multiplyScalar(k), fi));
+}
+
+function extruded(src, fi, n, d, solidHint) {
   const saved = model;
   model = normalize(JSON.parse(JSON.stringify(src)));
   try {
     if (Math.abs(d) < 1e-6) return model;
-    const pt = facePoint(fi);
-    const solid = pt && [1, -1].some((k) => insideSolid(pt.clone().addScaledVector(n, k * 1e-3), n.clone().multiplyScalar(k), fi));
+    const solid = solidHint ?? faceOnSolid(fi, n);
     const used0 = usedEdges();
     const free = new Set(model.e.map(([a, b]) => edgeKey(a, b)).filter((k) => !used0.has(k))); // traits seuls, dessinés à la main
     const loops = [model.f[fi], ...model.h[fi]].map((l) => [...l]);
@@ -582,20 +591,90 @@ const selFaceMat = faceMat.clone();
 selFaceMat.color.set(0x4f8cff);
 const selEdgeMat = new THREE.LineBasicMaterial({ color: 0x4f8cff });
 
+// Toutes les faces sont regroupées en quelques gros maillages (rapide même avec des milliers de faces, ex. un filetage)
+const badFaceMat = faceMat.clone();
+badFaceMat.color.set(0xe5484d);
+let badFaces = new Set(); // faces d'une pièce non fermée (vérification avant export)
+let shown = model; // modèle affiché (peut être un aperçu)
+function mergedMesh(m, ids, mat) {
+  const geos = [], tri = [];
+  ids.forEach((i) => {
+    const g = faceGeometry(m.f[i], m, m.h?.[i]);
+    if (!g) return;
+    geos.push(g);
+    for (let k = 0; k < g.index.count / 3; k++) tri.push(i);
+  });
+  if (!geos.length) return null;
+  const mesh = new THREE.Mesh(mergeGeometries(geos), mat);
+  geos.forEach((g) => g.dispose());
+  mesh.userData.tri = tri; // triangle → numéro de face
+  return mesh;
+}
+
 function rebuild(m = model) {
+  shown = m;
   drawing.children.forEach((o) => o.geometry.dispose());
   drawing.clear();
-  m.f.forEach((loop, i) => {
-    const g = faceGeometry(loop, m, m.h?.[i]);
-    if (!g) return;
-    const mesh = new THREE.Mesh(g, sel.faces.has(i) && m === model ? selFaceMat : hotFaces.has(i) ? hotFaceMat : faceMat);
-    mesh.userData.face = i;
-    drawing.add(mesh);
-  });
+  const groups = [[], [], []];
+  m.f.forEach((_, i) => groups[m === model && sel.faces.has(i) ? 1 : badFaces.has(i) ? 2 : 0].push(i));
+  [faceMat, selFaceMat, badFaceMat].forEach((mat, k) => { const mesh = mergedMesh(m, groups[k], mat); if (mesh) drawing.add(mesh); });
+  // Traits adoucis : entre deux faces presque dans le même plan (rond épaissi, filetage), le trait est caché
+  const normals = m.f.map((l) => planeOf(l, m)?.n);
+  const users = new Map();
+  m.f.forEach((l, i) => normals[i] && [l, ...(m.h?.[i] ?? [])].forEach((x) => x.forEach((v, k) => {
+    const key = edgeKey(v, x[(k + 1) % x.length]);
+    users.set(key, [...(users.get(key) ?? []), i]);
+  })));
+  const soft = ([a, b]) => {
+    const u = users.get(edgeKey(a, b));
+    if (u?.length !== 2) return false;
+    const c = Math.abs(normals[u[0]].dot(normals[u[1]]));
+    return c < 1 - 1e-11 && c > 0.94; // pliure de moins de 20° (un trait qui coupe une face plate reste visible)
+  };
   for (const selected of [false, true]) {
-    const pts = m.e.filter((_, i) => (sel.edges.has(i) && m === model) === selected).flatMap(([a, b]) => [P(a, m), P(b, m)]);
+    const pts = m.e.filter((ed, i) => (sel.edges.has(i) && m === model) === selected && (selected || !soft(ed))).flatMap(([a, b]) => [P(a, m), P(b, m)]);
     if (pts.length) drawing.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), selected ? selEdgeMat : edgeMat));
   }
+  drawHot();
+}
+
+// Face survolée : dessinée par-dessus, sans tout reconstruire
+const hotLayer = new THREE.Group();
+scene.add(hotLayer);
+hotFaceMat.polygonOffsetFactor = -1;
+hotFaceMat.polygonOffsetUnits = -1;
+function drawHot() {
+  hotLayer.children.forEach((o) => o.geometry.dispose());
+  hotLayer.clear();
+  const ids = [...hotFaces].filter((i) => shown.f[i]);
+  const mesh = ids.length && mergedMesh(shown, ids, hotFaceMat);
+  if (mesh) hotLayer.add(mesh);
+}
+function setHot(ids) {
+  const next = new Set(ids);
+  if ([...next].join() === [...hotFaces].join()) return;
+  hotFaces = next;
+  drawHot();
+}
+
+// Traits épais (gomme, bords ouverts)
+const fatMats = [];
+function fatLines(color) {
+  const mat = new LineMaterial({ color, linewidth: 4, depthTest: false, transparent: true });
+  mat.resolution.set(view.clientWidth, view.clientHeight);
+  fatMats.push(mat);
+  const l = new LineSegments2(new LineSegmentsGeometry(), mat);
+  l.renderOrder = 5;
+  l.frustumCulled = false;
+  l.visible = false;
+  scene.add(l);
+  return l;
+}
+function setFatLines(l, edges) {
+  l.geometry.dispose();
+  l.geometry = new LineSegmentsGeometry();
+  l.visible = edges.length > 0;
+  if (l.visible) l.geometry.setPositions(edges.flatMap(([a, b]) => [...P(a).toArray(), ...P(b).toArray()]));
 }
 
 // Aperçu du trait en cours : un trait épais bordé de clair, visible sur le fond comme sur les faces
@@ -696,7 +775,12 @@ function pointer(ev) {
   ray.setFromCamera(new THREE.Vector2((mx / r.width) * 2 - 1, -(my / r.height) * 2 + 1), camera);
   return [mx, my];
 }
-const faceUnder = (skip) => ray.intersectObjects(drawing.children.filter((o) => o.isMesh && !skip?.has(o.userData.face)))[0];
+function faceUnder(skip) {
+  for (const h of ray.intersectObjects(drawing.children.filter((o) => o.isMesh))) {
+    h.fid = h.object.userData.tri[h.faceIndex]; // numéro de la face touchée
+    if (!skip?.has(h.fid)) return h;
+  }
+}
 
 const WORLD_AXES = [{ axis: 'x', d: new V3(1, 0, 0) }, { axis: 'y', d: new V3(0, 1, 0) }, { axis: 'z', d: new V3(0, 0, 1) }];
 let axisLock = null; // axe bloqué avec Maj : { axis, d }
@@ -793,7 +877,7 @@ function computeHover(ev, last = chain !== null ? P(chain) : null, skip = new Se
   }
 
   const face = faceUnder(skipFaces);
-  if (face) return { p: face.point.clone(), type: 'face', index: face.object.userData.face };
+  if (face) return { p: face.point.clone(), type: 'face', index: face.fid };
 
   // Sol, ou hauteur du dernier point
   const hit = ray.ray.intersectPlane(new THREE.Plane(new V3(0, 1, 0), -(last ? last.y : 0)), new V3());
@@ -821,12 +905,13 @@ let lastMouse = null;
 orbit.addEventListener('change', () => lastMouse && onMove(lastMouse)); // zoom ou rotation sans bouger la souris
 
 const HINTS = {
-  select: 'Clic : choisir une face ou un trait · Maj+clic : en ajouter · Glisser : sélectionner une zone · Clic droit : Supprimer',
+  select: 'Clic : choisir une face ou un trait · Maj+clic : en ajouter · Glisser : sélectionner une zone · Clic droit : Supprimer · Ctrl+C puis Ctrl+V : copier-coller la pièce',
   pencil: "Clic : poser un point · Suis un axe (rouge, vert, bleu) pour tracer droit · Maj : bloquer l'axe · Tape une longueur puis Entrée · Échap : arrêter · Un contour fermé crée une face",
   push: "Clic sur une face, bouge la souris, puis clic · Ou tape l'épaisseur puis Entrée · Échap : annuler",
   rotate: "Clic sur une pièce : pivot (sur une face, on tourne dans le plan de la face) · 2e clic : direction de départ · 3e clic : angle (tourne par pas de 15° · Alt enfoncé : rotation libre) · Ou tape un angle puis Entrée · Échap : annuler",
   compass: 'Clic : point A (centre) · Clic : point B (rayon) · Puis tourne la souris autour : l’arc suit, il se ferme tout seul quand tu fais le tour · Clic : arrêter l’arc · Molette : nombre de segments · Échap : annuler',
   measure: 'Clic sur un point A, puis clic sur un point B : la distance s’affiche · Échap : effacer',
+  eraser: 'Clic sur un trait pour l’effacer · Glisse sur plusieurs traits puis lâche pour tous les effacer · Effacer un trait entre deux faces du même plan les fusionne',
   move: 'Clic sur un point de la pièce, puis clic sur la destination · Ou tape une distance puis Entrée · Échap : annuler',
 };
 
@@ -834,7 +919,7 @@ function setTool(t) {
   stopChain();
   cancelPush();
   cancelMove();
-  cancelRotate(); cancelCompass(); cancelMeasure();
+  cancelRotate(); cancelCompass(); cancelMeasure(); cancelErase(); cancelPaste();
   clearSelection();
   tool = t;
   document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === t));
@@ -855,12 +940,14 @@ function label(at, text) {
 }
 
 function onMove(ev) {
+  if (paste) return pasteMove(ev);
   if (tool === 'pencil') pencilMove(ev);
   else if (tool === 'push') pushMove(ev);
   else if (tool === 'rotate') rotateMove(ev);
   else if (tool === 'move') moveMove(ev);
   else if (tool === 'compass') compassMove(ev);
   else if (tool === 'measure') measureMove(ev);
+  else if (tool === 'eraser') eraserMove(ev);
   else selectMove(ev);
 }
 
@@ -925,15 +1012,14 @@ function pushMove(ev) {
   if (!push) {
     pointer(ev);
     const f = faceUnder();
-    const idx = f ? f.object.userData.face : -1;
-    if (!hotFaces.has(idx) || hotFaces.size !== 1) { hotFaces = new Set(idx >= 0 ? [idx] : []); rebuild(); }
+    setHot(f ? [f.fid] : []);
     return;
   }
   const raw = alongNormal(ev) - push.start;
   const tol = camera.position.distanceTo(push.center) * 0.015;
   const level = push.levels.reduce((best, l) => (Math.abs(l - raw) < Math.abs((best ?? Infinity) - raw) && Math.abs(l - raw) < tol ? l : best), null);
   push.dist = level ?? raw;
-  rebuild(extruded(model, push.face, push.n, push.dist));
+  rebuild(extruded(model, push.face, push.n, push.dist, push.solid));
   label(push.center.clone().addScaledVector(push.n, push.dist / 2), show(Math.abs(push.dist)) + (level !== null ? ' · au niveau d’une face' : ''));
 }
 
@@ -942,13 +1028,13 @@ function pushClick(ev) {
   pointer(ev);
   const f = faceUnder();
   if (!f) return;
-  const face = f.object.userData.face;
+  const face = f.fid;
   const { n, pts } = planeOf(model.f[face]);
   const center = pts.reduce((s, p) => s.add(p), new V3()).divideScalar(pts.length);
   hotFaces = new Set();
   // Hauteurs des autres faces parallèles : on s'y aimante (affleurer une face voisine, traverser jusqu'à la face d'en face)
   const levels = model.f.flatMap((l) => { const pl = planeOf(l); return pl && Math.abs(Math.abs(pl.n.dot(n)) - 1) < 1e-6 ? [n.dot(pl.pts[0]) - n.dot(center)] : []; }).filter((x) => Math.abs(x) > 1e-4);
-  push = { face, n, center, start: 0, dist: 0, levels };
+  push = { face, n, center, start: 0, dist: 0, levels, solid: faceOnSolid(face, n) };
   push.start = alongNormal(ev);
 }
 
@@ -977,7 +1063,7 @@ function moveMove(ev) {
   if (!move) {
     const [mx, my] = pointer(ev);
     const f = faceUnder();
-    const v = f ? model.f[f.object.userData.face][0] : (nearestEdge(mx, my, 10) ? model.e[nearestEdge(mx, my, 10).index][0] : nearestVertex(mx, my, 12)?.index);
+    const v = f ? model.f[f.fid][0] : (nearestEdge(mx, my, 10) ? model.e[nearestEdge(mx, my, 10).index][0] : nearestVertex(mx, my, 12)?.index);
     const pc = v !== undefined ? pieceOf(v) : null;
     const pts = pc ? keyPoints(pc) : [];
     let best = null, tol = 14;
@@ -1069,7 +1155,7 @@ function showProtractor(pivot, n) {
 // Axe de rotation : la normale de la face visée (calée sur un axe si elle en est proche), sinon la verticale
 function rotAxis(f) {
   if (!f) return new V3(0, 1, 0);
-  const n = planeOf(model.f[f.object.userData.face]).n.clone();
+  const n = planeOf(model.f[f.fid]).n.clone();
   const near = WORLD_AXES.find((c) => Math.abs(c.d.dot(n)) > Math.cos(THREE.MathUtils.degToRad(8)));
   return near ? near.d.clone() : n;
 }
@@ -1087,7 +1173,7 @@ function rotateMove(ev) {
     const [mx, my] = pointer(ev);
     const f = faceUnder();
     const e = nearestEdge(mx, my, 10);
-    const v = f ? model.f[f.object.userData.face][0] : e ? model.e[e.index][0] : nearestVertex(mx, my, 12)?.index;
+    const v = f ? model.f[f.fid][0] : e ? model.e[e.index][0] : nearestVertex(mx, my, 12)?.index;
     const pc = v !== undefined ? pieceOf(v) : null;
     const pts = pc ? keyPoints(pc) : [];
     let best = null, tol = 14;
@@ -1325,13 +1411,269 @@ function cancelMeasure() {
   label(null);
 }
 
+// ---------- Gomme ----------
+let erase = null; // traits marqués pendant qu'on glisse
+const eraseLines = fatLines(0xff3b30);
+function eraserMove(ev) {
+  const [mx, my] = pointer(ev);
+  const e = nearestEdge(mx, my, 8);
+  canvas.style.cursor = e ? 'pointer' : 'default';
+  if (erase && e) erase.add(e.index);
+  setFatLines(eraseLines, [...new Set([...(erase ?? []), ...(e ? [e.index] : [])])].map((i) => model.e[i]));
+}
+function finishErase() {
+  const set = erase;
+  erase = null;
+  setFatLines(eraseLines, []);
+  if (!set?.size) return;
+  sel.faces.clear();
+  sel.edges = set;
+  deleteSelection();
+  if (lastMouse) onMove(lastMouse);
+}
+function cancelErase() {
+  erase = null;
+  setFatLines(eraseLines, []);
+}
+
+// ---------- Copier (Ctrl+C) / coller (Ctrl+V) ----------
+let clip = null; // pièces copiées
+let paste = null; // collage en cours : la copie suit la souris
+function subModel(verts) {
+  const map = new Map(), v = [];
+  verts.forEach((i) => { map.set(i, v.length); v.push([...model.v[i]]); });
+  const fs = model.f.flatMap((l, i) => (l.every((x) => verts.has(x)) ? [i] : []));
+  return {
+    v,
+    e: model.e.filter(([a, b]) => verts.has(a) && verts.has(b)).map(([a, b]) => [map.get(a), map.get(b)]),
+    f: fs.map((i) => model.f[i].map((x) => map.get(x))),
+    h: fs.map((i) => (model.h[i] ?? []).map((hl) => hl.map((x) => map.get(x)))),
+  };
+}
+function copySelection() {
+  const seeds = [...[...sel.faces].map((i) => model.f[i][0]), ...[...sel.edges].map((i) => model.e[i][0])];
+  if (!seeds.length) return toast('Clique d’abord sur la pièce avec la main ✋, puis Ctrl+C');
+  const verts = new Set();
+  seeds.forEach((v) => verts.has(v) || pieceOf(v).verts.forEach((i) => verts.add(i))); // la pièce entière
+  clip = subModel(verts);
+  toast('Copié · Ctrl+V pour coller');
+}
+// La copie est montrée à part (déplacée et tournée sans tout recalculer)
+const pasteView = new THREE.Group();
+scene.add(pasteView);
+function startPaste(c, stand = false, hint = 'Clic pour poser la copie · Échap : annuler') {
+  if (!c) return toast('Rien à coller : clique sur une pièce avec la main ✋, puis Ctrl+C');
+  stopChain(); cancelPush(); cancelMove(); cancelRotate(); cancelCompass(); cancelMeasure(); cancelErase(); cancelPaste();
+  clearSelection();
+  const box = new THREE.Box3();
+  c.v.forEach((p) => box.expandByPoint(new V3(...p)));
+  const anchor = new V3((box.min.x + box.max.x) / 2, box.min.y, (box.min.z + box.max.z) / 2); // posé par le bas, au centre
+  const inner = new THREE.Group();
+  const mesh = mergedMesh(c, c.f.map((_, i) => i), faceMat);
+  if (mesh) inner.add(mesh);
+  inner.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(c.e.flatMap(([a, b]) => [new V3(...c.v[a]), new V3(...c.v[b])])), edgeMat));
+  inner.position.copy(anchor).negate();
+  pasteView.add(inner);
+  pasteView.visible = false;
+  paste = { clip: c, anchor, stand, at: null, q: new THREE.Quaternion() };
+  $('#hint').textContent = hint;
+  if (lastMouse) onMove(lastMouse);
+}
+function pasteMove(ev) {
+  const h = computeHover(ev, null, new Set());
+  showCursor(h);
+  if (!h) return (pasteView.visible = false);
+  paste.at = h.p.clone();
+  paste.q.identity();
+  if (paste.stand && h.type === 'face') { // posé debout sur la face visée
+    const n = planeOf(model.f[h.index]).n.clone();
+    if (n.dot(camera.position.clone().sub(h.p)) < 0) n.negate();
+    paste.q.setFromUnitVectors(new V3(0, 1, 0), n);
+  }
+  pasteView.position.copy(paste.at);
+  pasteView.quaternion.copy(paste.q);
+  pasteView.visible = true;
+}
+function pasteClick() {
+  if (!paste.at) return;
+  const { clip: c, anchor, at, q } = paste, off = model.v.length;
+  model.v.push(...c.v.map((p) => new V3(...p).sub(anchor).applyQuaternion(q).add(at).toArray()));
+  model.e.push(...c.e.map(([a, b]) => [a + off, b + off]));
+  model.f.push(...c.f.map((l) => l.map((x) => x + off)));
+  model.h.push(...c.h.map((hs) => hs.map((hl) => hl.map((x) => x + off))));
+  cancelPaste();
+  rebuild();
+  commit();
+}
+function cancelPaste() {
+  if (!paste) return;
+  paste = null;
+  pasteView.children.forEach((g) => g.children.forEach((o) => o.geometry.dispose()));
+  pasteView.clear();
+  $('#hint').textContent = HINTS[tool];
+  $('#cursor').hidden = true;
+}
+
+// ---------- Vérification avant l'export : la pièce est-elle bien fermée ? ----------
+const openLines = fatLines(0xff3b30);
+// Un bord ouvert n'appartient qu'à une seule face : la surface a un trou, l'imprimante ne saura pas où est l'intérieur
+function openEdges() {
+  const count = new Map();
+  model.f.forEach((l, i) => [l, ...(model.h[i] ?? [])].forEach((x) => x.forEach((v, k) => {
+    const key = edgeKey(v, x[(k + 1) % x.length]);
+    count.set(key, (count.get(key) ?? 0) + 1);
+  })));
+  return [...count].filter(([, c]) => c === 1).map(([key]) => key.split('>').map(Number));
+}
+function clearBad() {
+  if (!badFaces.size && !openLines.visible) return;
+  badFaces = new Set();
+  setFatLines(openLines, []);
+  rebuild();
+}
+
+// ---------- Filetage ----------
+// Profil d'un filet sur un pas (0 → 1) : [position, profondeur 0 = sommet … 1 = fond], h = profondeur en pas
+const PROFILES = {
+  v60: { name: 'Triangulaire 60° (ISO, UNC, UNF)', h: 0.5413, pts: [[0, 0], [0.125, 0], [0.4375, 1], [0.6875, 1], [1, 0]] },
+  v55: { name: 'Triangulaire 55° (gaz, Whitworth)', h: 0.6403, pts: [[0, 0], [0.1667, 0], [0.5, 1], [0.6667, 1], [1, 0]] },
+  trap: { name: 'Trapézoïdal 30°', h: 0.5, pts: [[0, 0], [0.366, 0], [0.5, 1], [0.866, 1], [1, 0]] },
+  square: { name: 'Carré', h: 0.5, pts: [[0, 0], [0.47, 0], [0.53, 1], [0.97, 1], [1, 0]] },
+  round: { name: 'Rond', h: 0.5, fn: (t) => (1 - Math.cos(2 * Math.PI * t)) / 2 },
+  buttress: { name: 'Dents de scie', h: 0.75, pts: [[0, 0], [0.264, 0], [0.303, 1], [0.567, 1], [1, 0]] },
+};
+const inch = (list) => list.map(([n, d, tpi]) => ({ label: `${n}-${tpi}`, d: d * 25.4, p: 25.4 / tpi }));
+const mm = (pre, list) => list.map(([d, p]) => ({ label: `${pre}${String(d).replace('.', ',')} × ${String(p).replace('.', ',')}`, d, p }));
+const THREADS = {
+  m: { name: 'Métrique ISO (M) – le plus courant', prof: 'v60', def: 6, sizes: mm('M', [[2, 0.4], [2.5, 0.45], [3, 0.5], [4, 0.7], [5, 0.8], [6, 1], [8, 1.25], [10, 1.5], [12, 1.75], [14, 2], [16, 2], [20, 2.5], [24, 3], [30, 3.5], [36, 4]]) },
+  mf: { name: 'Métrique pas fin (MF)', prof: 'v60', sizes: mm('M', [[6, 0.75], [8, 1], [10, 1], [10, 1.25], [12, 1.25], [12, 1.5], [14, 1.5], [16, 1.5], [18, 1.5], [20, 1.5], [20, 2], [24, 2], [30, 2]]) },
+  unc: { name: 'UNC – pouces, pas gros', prof: 'v60', sizes: inch([['#4', 0.112, 40], ['#6', 0.138, 32], ['#8', 0.164, 32], ['#10', 0.19, 24], ['1/4"', 0.25, 20], ['5/16"', 0.3125, 18], ['3/8"', 0.375, 16], ['7/16"', 0.4375, 14], ['1/2"', 0.5, 13], ['5/8"', 0.625, 11], ['3/4"', 0.75, 10], ['1"', 1, 8]]) },
+  unf: { name: 'UNF – pouces, pas fin', prof: 'v60', sizes: inch([['#4', 0.112, 48], ['#6', 0.138, 40], ['#8', 0.164, 36], ['#10', 0.19, 32], ['1/4"', 0.25, 28], ['5/16"', 0.3125, 24], ['3/8"', 0.375, 24], ['7/16"', 0.4375, 20], ['1/2"', 0.5, 20], ['5/8"', 0.625, 18], ['3/4"', 0.75, 16], ['1"', 1, 12]]) },
+  bsp: { name: 'Gaz BSP (G) – plomberie', prof: 'v55', sizes: [['G1/8', 9.728, 28], ['G1/4', 13.157, 19], ['G3/8', 16.662, 19], ['G1/2', 20.955, 14], ['G3/4', 26.441, 14], ['G1', 33.249, 11]].map(([label, d, tpi]) => ({ label, d, p: 25.4 / tpi })) },
+  tr: { name: 'Trapézoïdal (Tr) – vis de mouvement', prof: 'trap', sizes: mm('Tr', [[8, 1.5], [10, 2], [12, 3], [14, 3], [16, 4], [20, 4], [24, 5], [30, 6], [40, 7]]) },
+  sq: { name: 'Carré – étaux, presses', prof: 'square', sizes: mm('Carré ', [[8, 1.5], [10, 2], [12, 3], [16, 4], [20, 4], [24, 5], [30, 6]]) },
+  rd: { name: 'Rond (Rd) – raccords, bocaux', prof: 'round', sizes: mm('Rd', [[10, 2.54], [12, 2.54], [16, 3.175], [20, 3.175], [24, 4.233], [30, 4.233], [40, 4.233]]) },
+  s: { name: 'Dents de scie (S) – efforts dans un seul sens', prof: 'buttress', sizes: mm('S', [[10, 2], [12, 3], [16, 4], [20, 4], [24, 5], [30, 6]]) },
+  custom: { name: 'Personnalisé (diamètre et pas au choix)', prof: 'v60', sizes: [] },
+};
+function threadDepth(prof, t) {
+  if (prof.fn) return prof.fn(t);
+  const k = prof.pts.findIndex(([x], i) => i > 0 && t <= x);
+  const [x0, y0] = prof.pts[k - 1], [x1, y1] = prof.pts[k];
+  return x1 === x0 ? y1 : y0 + ((t - x0) / (x1 - x0)) * (y1 - y0);
+}
+const hexSize = (d) => Math.round((1.5 * d + 1) * 2) / 2; // largeur sur plats, proche des normes ISO
+
+// Construit la pièce filetée (en mm, axe vertical, base au centre), puis la renvoie en cm
+// o : { d, p, prof, kind: 'rod' | 'bolt' | 'nut', len, gap, left }
+// Le filet est une bande en hélice : chaque rangée suit un point du profil (sommet, flanc, fond…),
+// et ses bouts sont rabattus à plat sur le haut et le bas de la pièce.
+function threadModel(o) {
+  const prof = PROFILES[o.prof], H = prof.h * o.p, P = o.p;
+  const nut = o.kind === 'nut';
+  const R0 = o.d / 2 + (nut ? o.gap / 2 : -o.gap / 2);
+  const len = nut ? Math.max(P * 2, 0.8 * o.d) : o.len;
+  const N = THREE.MathUtils.clamp(Math.round(o.d * 4), 32, 72); // points par tour
+  const T = prof.fn ? Array.from({ length: 12 }, (_, k) => k / 12) : prof.pts.slice(0, -1).map(([t]) => t); // rangées par pas
+  const K = T.length;
+  const radius = (t) => R0 - H * threadDepth(prof, ((t % 1) + 1) % 1);
+  const v = [], ids = new Map(), e = new Set(), f = [], h = [];
+  const at = (key, x) => ids.get(key) ?? (v.push(x), ids.set(key, v.length - 1), v.length - 1);
+  const pos = (a, r, y) => [r * Math.cos(a), y, -r * Math.sin(a)];
+  const ang = (j) => (2 * Math.PI * j) / N;
+  const rowZ = (g) => P * (Math.floor(g / K) + T[g % K]) - P;
+  const vert = (g, j) => {
+    if (j === N) { g += K; j = 0; } // un tour plus loin = même hélice, un pas plus haut
+    const z = rowZ(g) + (P * j) / N;
+    if (z <= 0) return at('b' + j, pos(ang(j), radius(-j / N), 0)); // rabattu sur le dessous
+    if (z >= len) return at('t' + j, pos(ang(j), radius(len / P - j / N), len)); // rabattu sur le dessus
+    return at(g * N + j, pos(ang(j), radius(T[g % K]), z));
+  };
+  const edge = (a, b) => e.add(a < b ? a + ',' + b : b + ',' + a);
+  const face = (loop, holes = []) => { f.push(loop); h.push(holes); [loop, ...holes].forEach((l) => l.forEach((x, k) => edge(x, l[(k + 1) % l.length]))); };
+  const tri = (a, b, c) => { if (a !== b && b !== c && a !== c) face(nut ? [a, c, b] : [a, b, c]); };
+  let G = 0;
+  while (rowZ(G) <= len + 2 * P) G++;
+  for (let g = 0; g + K + 1 < G; g++) for (let j = 0; j < N; j++) {
+    const a = vert(g, j), b = vert(g, j + 1), c = vert(g + 1, j + 1), d = vert(g + 1, j);
+    const [A, B, C, D] = [a, b, c, d].map((i) => new V3(...v[i]));
+    const n = B.clone().sub(A).cross(C.clone().sub(A));
+    if (new Set([a, b, c, d]).size === 4 && Math.abs(n.normalize().dot(D.sub(A))) < 1e-9) face(nut ? [a, d, c, b] : [a, b, c, d]); // morceau plat : une seule face, sans diagonale
+    else { tri(a, b, c); tri(a, c, d); }
+  }
+  const bottom = Array.from({ length: N }, (_, j) => ids.get('b' + j));
+  const top = Array.from({ length: N }, (_, j) => ids.get('t' + j));
+  const hex = (y) => Array.from({ length: 6 }, (_, k) => {
+    const a = (k * Math.PI) / 3, r = hexSize(o.d) / Math.sqrt(3);
+    v.push([r * Math.cos(a), y, -r * Math.sin(a)]);
+    return v.length - 1;
+  });
+  const prism = (lo, hi, holeLo, holeHi) => {
+    face([...lo].reverse(), holeLo ? [holeLo] : []);
+    face(hi, holeHi ? [holeHi] : []);
+    for (let k = 0; k < 6; k++) face([lo[k], lo[(k + 1) % 6], hi[(k + 1) % 6], hi[k]]);
+  };
+  if (o.kind === 'rod') { face([...bottom].reverse()); face(top); }
+  if (o.kind === 'bolt') { face([...bottom].reverse()); prism(hex(len), hex(len + 0.65 * o.d), top, null); }
+  if (nut) prism(hex(0), hex(len), bottom, top);
+  const flip = o.left ? -1 : 1; // filet à gauche : la même pièce vue dans un miroir
+  return {
+    v: v.map(([x, y, z]) => [x / 10, y / 10, (flip * z) / 10]),
+    e: [...e].map((k) => k.split(',').map(Number)),
+    f: o.left ? f.map((l) => [...l].reverse()) : f,
+    h,
+  };
+}
+
+const thDlg = $('#thread-dlg');
+function threadOptions() {
+  const type = THREADS[$('#th-type').value], custom = $('#th-type').value === 'custom';
+  const size = type.sizes[+$('#th-size').value];
+  return {
+    d: custom ? parseFloat($('#th-d').value) : size.d,
+    p: custom ? parseFloat($('#th-p').value) : size.p,
+    prof: custom ? $('#th-prof').value : type.prof,
+    kind: $('#th-kind').value,
+    len: parseFloat($('#th-len').value),
+    gap: Math.max(0, parseFloat($('#th-gap').value) || 0),
+    left: $('#th-left').value === '1',
+    label: custom ? `Ø ${$('#th-d').value} × ${$('#th-p').value}` : size.label,
+  };
+}
+function refreshThread(resetSize) {
+  const key = $('#th-type').value, type = THREADS[key];
+  if (resetSize) $('#th-size').innerHTML = type.sizes.map((s, i) => `<option value="${i}"${i === (type.def ?? Math.min(2, type.sizes.length - 1)) ? ' selected' : ''}>${s.label}</option>`).join('');
+  $('#th-size-row').hidden = key === 'custom';
+  $('#th-custom').hidden = key !== 'custom';
+  $('#th-len-row').hidden = $('#th-kind').value === 'nut';
+  const o = threadOptions(), f = (x) => String(+x.toFixed(2)).replace('.', ',');
+  const ok = o.d > 0 && o.p > 0 && o.p < o.d && (o.kind === 'nut' || o.len > 0);
+  $('#th-ok').disabled = !ok;
+  $('#th-info').textContent = ok
+    ? `Ø ${f(o.d)} mm · pas ${f(o.p)} mm · profondeur du filet ${f(PROFILES[o.prof].h * o.p)} mm` + (o.kind === 'nut' ? ` · écrou de ${f(hexSize(o.d))} mm (clé)` : ` · ${f(o.len / o.p)} tours`)
+    : 'Vérifie le diamètre, le pas et la longueur';
+}
+$('#th-type').innerHTML = Object.entries(THREADS).map(([k, t]) => `<option value="${k}">${t.name}</option>`).join('');
+$('#th-prof').innerHTML = Object.entries(PROFILES).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join('');
+$('#th-type').onchange = () => refreshThread(true);
+thDlg.querySelectorAll('select, input').forEach((el) => { if (el.id !== 'th-type') el.oninput = el.onchange = () => refreshThread(false); });
+$('#thread-btn').onclick = () => { closeMenus(); refreshThread(!$('#th-size').options.length); thDlg.hidden = false; };
+$('#th-cancel').onclick = () => (thDlg.hidden = true);
+thDlg.querySelector('form').onsubmit = (ev) => {
+  ev.preventDefault();
+  const o = threadOptions();
+  thDlg.hidden = true;
+  const what = { rod: 'la tige filetée', bolt: 'la vis', nut: 'l’écrou' }[o.kind];
+  startPaste(threadModel(o), true, `Clic pour poser ${what} ${o.label} (sur une face, elle se met droite dessus) · Échap : annuler`);
+};
+
 // ---------- Sélection ----------
 function pickAt(ev) {
   const [mx, my] = pointer(ev);
   const e = nearestEdge(mx, my, 6);
   if (e) return { kind: 'edges', index: e.index };
   const f = faceUnder();
-  return f ? { kind: 'faces', index: f.object.userData.face } : null;
+  return f ? { kind: 'faces', index: f.fid } : null;
 }
 
 function clearSelection() {
@@ -1345,8 +1687,7 @@ function selectMove(ev) {
   if (box) return updateBox(ev);
   const pick = pickAt(ev);
   canvas.style.cursor = pick ? 'pointer' : 'default'; // la main
-  const faces = new Set(pick?.kind === 'faces' ? [pick.index] : []);
-  if ([...faces].join() !== [...hotFaces].join()) { hotFaces = faces; rebuild(); }
+  setHot(pick?.kind === 'faces' ? [pick.index] : []);
 }
 
 function selectClick(ev) {
@@ -1472,6 +1813,8 @@ canvas.addEventListener('pointerdown', (e) => {
   if (!ctxEl.hidden) { ctxEl.hidden = true; down = null; return; }
   if (document.querySelector('.menu.open')) { closeMenus(); down = null; return; } // ce clic sert juste à fermer le menu
   down = [e.clientX, e.clientY, e.button];
+  clearBad();
+  if (tool === 'eraser' && e.button === 0 && !paste) { erase = new Set(); eraserMove(e); }
 });
 canvas.addEventListener('pointermove', (e) => {
   lastMouse = { clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey, altKey: e.altKey };
@@ -1481,13 +1824,15 @@ canvas.addEventListener('pointermove', (e) => {
   }
   onMove(lastMouse);
 });
-canvas.addEventListener('pointerleave', () => { lastMouse = null; $('#cursor').hidden = true; if (tool === 'move' && !move) showMarkers([]); });
+canvas.addEventListener('pointerleave', () => { lastMouse = null; if (paste) pasteView.visible = false; $('#cursor').hidden = true; if (tool === 'move' && !move) showMarkers([]); });
 canvas.addEventListener('pointerup', (e) => {
   if (box) { down = null; return finishBox(e); }
+  if (erase && e.button === 0) { down = null; return finishErase(); }
   if (!down || down[2] !== e.button || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return (down = null);
   down = null;
   if (e.button === 2) return tool === 'select' && openContext(e); // clic droit sans bouger
   if (e.button !== 0) return;
+  if (paste) return pasteClick();
   if (tool === 'pencil') pencilClick(e);
   else if (tool === 'push') pushClick(e);
   else if (tool === 'rotate') rotateClick();
@@ -1559,6 +1904,17 @@ async function saveProject(askWhere) {
 }
 
 async function exportSTL() {
+  const open = openEdges();
+  if (open.length) {
+    // Surligne en rouge les faces et les bords en cause, puis demande
+    badFaces = new Set(model.f.flatMap((l, i) => ([l, ...(model.h[i] ?? [])].some((x) => x.some((v, k) => open.some(([a, b]) => edgeKey(a, b) === edgeKey(v, x[(k + 1) % x.length])))) ? [i] : [])));
+    rebuild();
+    setFatLines(openLines, open);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const go = confirm(`Attention : ta pièce n'est pas fermée.\n\nIl manque des faces le long des bords en rouge (${open.length} bord${open.length > 1 ? 's' : ''} ouvert${open.length > 1 ? 's' : ''}). Une imprimante 3D risque de mal l'imprimer.\n\nExporter quand même ?`);
+    if (!go) return toast('Ferme les trous au crayon (repasse sur les bords rouges), puis exporte à nouveau');
+    clearBad();
+  }
   const geos = model.f.map((loop, i) => faceGeometry(loop, model, model.h[i])).filter(Boolean);
   if (!geos.length) return toast("Rien à exporter : dessine d'abord une face");
   const g = new THREE.Group();
@@ -1635,7 +1991,10 @@ addEventListener('keydown', (e) => {
   if (e.ctrlKey && k === 's') return e.preventDefault(), saveProject(e.shiftKey);
   if (e.ctrlKey && k === 'o') return e.preventDefault(), openProject();
   if (e.ctrlKey && k === 'n') return e.preventDefault(), newProject();
+  if (e.ctrlKey && k === 'c') return e.preventDefault(), copySelection();
+  if (e.ctrlKey && k === 'v') return e.preventDefault(), startPaste(clip);
   if (e.ctrlKey) return;
+  if (!thDlg.hidden) { if (k === 'escape') thDlg.hidden = true; return; }
   const typing = (tool === 'pencil' && chain !== null) || (tool === 'push' && push) || (tool === 'move' && move) || (tool === 'rotate' && rot?.ref) || (tool === 'compass' && comp);
   if (typing && /^[0-9]$/.test(e.key)) { typed += e.key; return lastMouse && onMove(lastMouse); }
   if (typing && (e.key === ',' || e.key === '.') && !/[,.]/.test(typed)) { typed += ','; return lastMouse && onMove(lastMouse); }
@@ -1648,10 +2007,11 @@ addEventListener('keydown', (e) => {
   else if (k === 'r') setTool('rotate');
   else if (k === 'c') setTool('compass');
   else if (k === 't') setTool('measure');
+  else if (k === 'e') setTool('eraser');
   else if (k === ' ') { e.preventDefault(); setTool('select'); }
   else if (k === 'escape') {
     if (typed) { typed = ''; if (lastMouse) onMove(lastMouse); }
-    else { stopChain(); cancelPush(); cancelMove(); cancelRotate(); cancelCompass(); cancelMeasure(); clearSelection(); ctxEl.hidden = true; }
+    else { stopChain(); cancelPush(); cancelMove(); cancelRotate(); cancelCompass(); cancelMeasure(); cancelErase(); cancelPaste(); clearBad(); clearSelection(); ctxEl.hidden = true; }
   }
 });
 addEventListener('keyup', (e) => {
