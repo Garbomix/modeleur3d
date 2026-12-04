@@ -479,27 +479,31 @@ function usedEdges() {
 
 // Deux faces posées l'une sur l'autre dans un même plan s'annulent : il ne reste que les parties couvertes une seule fois.
 // C'est ce qui creuse un trou quand on enfonce une face jusqu'à la face d'en face.
-function resolvePlane(pl) {
+// fresh : les faces qui viennent d'être créées. Seules elles peuvent en annuler d'autres :
+// des faces anciennes posées l'une sur l'autre (vieux projets) restent telles quelles.
+function resolvePlane(pl, fresh) {
   const { x: nx, y: ny, z: nz } = pl.n;
   const on = (i) => { const q = model.v[i]; return Math.abs(nx * q[0] + ny * q[1] + nz * q[2] - pl.d) < 1e-3; };
   const old = model.f.flatMap((l, i) => (l.every(on) && planeOf(l) ? [i] : []));
-  if (old.length < 2) return;
+  if (old.length < 2 || !old.some((i) => fresh.has(model.f[i]))) return;
   const { regions, at } = regionsIn(pl, on);
   const cover = (pt) => old.filter((i) => insidePoly(pt, model.f[i].map(at)) && !model.h[i].some((h) => insidePoly(pt, h.map(at))));
+  const regs = regions.map((r) => { const pt = interiorPoint(r, at); return { r, c: pt ? cover(pt) : [] }; });
+  const involved = new Set(); // faces qui touchent une nouvelle face
+  regs.forEach(({ c }) => { if (c.some((i) => fresh.has(model.f[i]))) c.forEach((i) => involved.add(i)); });
   const made = [];
   let overlap = false;
-  for (const r of regions) {
-    const pt = interiorPoint(r, at);
-    const c = pt ? cover(pt) : [];
-    if (c.length > 1) overlap = true;
-    if (c.length !== 1) continue;
-    made.push([planeOf(r.loop).n.dot(planeOf(model.f[c[0]]).n) < 0 ? [...r.loop].reverse() : r.loop, r.holes]);
+  for (const { r, c } of regs) {
+    const ci = c.filter((i) => involved.has(i));
+    if (!ci.length) continue;
+    if (ci.length > 1) overlap = true;
+    if (ci.length % 2 === 0) continue; // couvert deux fois : les deux faces s'annulent
+    made.push([planeOf(r.loop).n.dot(planeOf(model.f[ci[0]]).n) < 0 ? [...r.loop].reverse() : r.loop, r.holes]);
   }
   if (!overlap) return;
-  const drop = new Set(old);
-  model.f = model.f.filter((_, i) => !drop.has(i));
-  model.h = model.h.filter((_, i) => !drop.has(i));
-  made.forEach(([l, h]) => { model.f.push(l); model.h.push(h); });
+  model.f = model.f.filter((_, i) => !involved.has(i));
+  model.h = model.h.filter((_, i) => !involved.has(i));
+  made.forEach(([l, h]) => { model.f.push(l); model.h.push(h); fresh.add(l); });
 }
 
 // Épaissir : copie du modèle où la face fi est tirée (ou enfoncée) de d le long de sa normale.
@@ -542,7 +546,8 @@ function extruded(src, fi, n, d, solidHint) {
     };
     addPlane(loops[0]);
     for (let i = first; i < model.f.length; i++) addPlane(model.f[i]);
-    planes.forEach(resolvePlane);
+    const fresh = new Set(model.f.slice(first));
+    planes.forEach((pl) => resolvePlane(pl, fresh));
     // Faces aplaties et traits qui ne bordent plus aucune face
     const keep = model.f.map((l) => !!planeOf(l));
     model.f = model.f.filter((_, i) => keep[i]);
@@ -578,13 +583,21 @@ function pieceOf(vertex) {
 
 // Points stratégiques d'une pièce : coins, milieux des traits, centres des faces
 function keyPoints(pc) {
-  if (pc.verts.size > 200) { // grosse pièce (filetage…) : les coins et centres de sa boîte suffisent
-    const box = new THREE.Box3();
-    pc.verts.forEach((i) => box.expandByPoint(P(i)));
-    const c = box.getCenter(new V3()), out = [];
-    for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) out.push({ p: new V3(x, y, z), type: 'vertex' });
-    out.push({ p: new V3(c.x, box.min.y, c.z), type: 'center' }, { p: new V3(c.x, box.max.y, c.z), type: 'center' }, { p: c, type: 'center' });
-    return out;
+  if (pc.verts.size > 200) { // grosse pièce (filetage…) : ses points les plus au bord, et le centre du dessous et du dessus
+    const box = new THREE.Box3(), ext = new Map();
+    pc.verts.forEach((i) => {
+      box.expandByPoint(P(i));
+      [0, 1, 2].forEach((k) => {
+        const lo = ext.get('l' + k), hi = ext.get('h' + k);
+        if (lo === undefined || model.v[i][k] < model.v[lo][k]) ext.set('l' + k, i);
+        if (hi === undefined || model.v[i][k] > model.v[hi][k]) ext.set('h' + k, i);
+      });
+    });
+    const c = box.getCenter(new V3());
+    return [...new Set(ext.values())].map((i) => ({ p: P(i), type: 'vertex' })).concat([
+      { p: new V3(c.x, box.min.y, c.z), type: 'center' },
+      { p: new V3(c.x, box.max.y, c.z), type: 'center' },
+    ]);
   }
   const pts = [...pc.verts].map((i) => ({ p: P(i), type: 'vertex' }));
   model.e.forEach(([a, b]) => pc.verts.has(a) && pts.push({ p: P(a).lerp(P(b), 0.5), type: 'mid' }));
@@ -824,20 +837,22 @@ function screenVerts() {
   return _scr;
 }
 
-function nearestVertex(mx, my, tol, skip) {
-  const s = screenVerts();
-  let best = -1;
+// front : seulement les points qu'on voit ; skipFaces : faces qui ne cachent rien (la pièce qu'on déplace)
+function nearestVertex(mx, my, tol, skip, front = false, skipFaces = null) {
+  const s = screenVerts(), cands = [];
   for (let i = 0; i < model.v.length; i++) {
     const x = s[i * 3] - mx, y = s[i * 3 + 1] - my;
     if (Math.abs(x) >= tol || Math.abs(y) >= tol || s[i * 3 + 2] >= 1 || skip?.has(i)) continue;
     const d = Math.hypot(x, y);
-    if (d < tol) { tol = d; best = i; }
+    if (d < tol) cands.push([d, i]);
   }
-  return best < 0 ? null : { p: P(best), type: 'vertex', index: best };
+  cands.sort((a, b) => a[0] - b[0]);
+  const best = front ? cands.find(([, i]) => visibleAt(P(i), skipFaces)) : cands[0];
+  return best ? { p: P(best[1]), type: 'vertex', index: best[1] } : null;
 }
 
 // front : seulement les traits qu'on voit (pas ceux cachés derrière une face)
-function nearestEdge(mx, my, tol, skip, front = false) {
+function nearestEdge(mx, my, tol, skip, front = false, skipFaces = null) {
   let best = null;
   const cands = [];
   const sv = screenVerts(), soft = softOf === model ? softEdges : null;
@@ -860,16 +875,16 @@ function nearestEdge(mx, my, tol, skip, front = false) {
     cands.push([d, best]);
   });
   if (!front) return best;
-  return cands.sort((x, y) => x[0] - y[0]).map((c) => c[1]).find((c) => visibleAt(c.p)) ?? null;
+  return cands.sort((x, y) => x[0] - y[0]).map((c) => c[1]).find((c) => visibleAt(c.p, skipFaces)) ?? null;
 }
 
 // Rien ne cache ce point (aucune face entre la caméra et lui) ?
 const _vr = new THREE.Raycaster();
-function visibleAt(p) {
+function visibleAt(p, skipFaces = null) {
   const o = camera.position, dist = o.distanceTo(p);
   _vr.set(o, p.clone().sub(o).normalize());
   _vr.far = dist;
-  const h = _vr.intersectObjects(drawing.children.filter((x) => x.isMesh))[0];
+  const h = _vr.intersectObjects(drawing.children.filter((x) => x.isMesh)).find((x) => !skipFaces?.has(x.object.userData.tri[x.faceIndex]));
   return !h || h.distance >= dist - Math.max(1e-4, dist * 2e-3);
 }
 
@@ -910,8 +925,9 @@ function directions() {
   for (let i = 0; i < model.e.length; i++) {
     if (soft?.has(i)) continue;
     const [a, b] = model.e[i];
+    if (model.vg?.[a]) continue; // pas les traits d'une vis ou d'un écrou
     const d = P(b).sub(P(a));
-    if (d.lengthSq() < 1e-9) continue;
+    if (d.lengthSq() < 0.01) continue; // traits très courts (moins d'1 mm, ex. un filet) : direction peu fiable
     d.normalize();
     if (out.some((c) => Math.abs(c.d.dot(d)) > 0.9995)) continue;
     out.push({ axis: 'par', d });
@@ -966,7 +982,7 @@ function axisUnderMouse(last, mx, my) {
 // Point visé par la souris, avec aimantation. last : point de départ ; skip : points (et faces) à ignorer
 function computeHover(ev, last = chain !== null ? P(chain) : null, skip = new Set(chain !== null ? [chain] : []), skipFaces = null) {
   const [mx, my] = pointer(ev);
-  const snapped = nearestVertex(mx, my, 12, skip) ?? nearestEdge(mx, my, 8, skip);
+  const snapped = nearestVertex(mx, my, 12, skip, true, skipFaces) ?? nearestEdge(mx, my, 8, skip, true, skipFaces); // seulement ce qu'on voit
 
   // Maj : on bloque l'axe suivi, ou celui qui va dans le sens de la souris
   if (ev.shiftKey && last) {
@@ -1025,7 +1041,7 @@ const HINTS = {
   compass: 'Clic : point A (centre) · Clic : point B (rayon) · Puis tourne la souris autour : l’arc suit, il se ferme tout seul quand tu fais le tour · Clic : arrêter l’arc · Molette : nombre de segments · Échap : annuler',
   measure: 'Clic sur un point A, puis clic sur un point B : la distance s’affiche · Échap : effacer',
   eraser: 'Clic sur un trait pour l’effacer · Glisse sur plusieurs traits puis lâche pour tous les effacer · Effacer un trait entre deux faces du même plan les fusionne',
-  move: 'Clic sur un point de la pièce, puis clic sur la destination · Ou tape une distance puis Entrée · Échap : annuler',
+  move: 'Clic sur un point de la pièce (ou n’importe où dessus), puis clic sur la destination · Ou tape une distance puis Entrée · Échap : annuler',
 };
 
 function setTool(t) {
@@ -1217,7 +1233,8 @@ function moveMove(ev) {
   if (!move) {
     const [mx, my] = pointer(ev);
     const f = faceUnder();
-    const v = f ? model.f[f.fid][0] : (nearestEdge(mx, my, 10) ? model.e[nearestEdge(mx, my, 10).index][0] : nearestVertex(mx, my, 12)?.index);
+    const e = !f && nearestEdge(mx, my, 10, null, true);
+    const v = f ? model.f[f.fid][0] : e ? model.e[e.index][0] : nearestVertex(mx, my, 12, null, true)?.index;
     const pc = v !== undefined ? pieceOf(v) : null;
     const pts = pc ? keyPoints(pc) : [];
     let best = null, tol = 14;
@@ -1226,6 +1243,8 @@ function moveMove(ev) {
       const d = Math.hypot(x - mx, y - my);
       if (z < 1 && d < tol) { tol = d; best = k; }
     }
+    if (!best && pc) best = nearestVertex(mx, my, 12, null, true) ?? (f && { p: f.point.clone(), type: 'face' }) ?? (e && e); // sinon : le point visé sur la pièce
+    if (best && pc && best.index !== undefined && best.type === 'vertex' && !pc.verts.has(best.index)) best = f ? { p: f.point.clone(), type: 'face' } : null;
     grab = best && { pc, base: best.p };
     showMarkers(pts);
     showCursor(best);
@@ -1903,24 +1922,82 @@ function startThreadPick(o) {
   stopChain(); cancelPush(); cancelMove(); cancelRotate(); cancelCompass(); cancelMeasure(); cancelErase(); cancelPaste();
   clearSelection();
   threadPick = o;
-  $('#hint').textContent = 'Clic sur le côté d’une tige (filetage extérieur) ou d’un trou (taraudage) · Échap : annuler';
+  $('#hint').textContent = 'Clic sur le côté d’un rond (tige ou trou) pour le fileter, ou sur une face plate pour y mettre une tige filetée ou un trou taraudé · Échap : annuler';
   if (lastMouse) onMove(lastMouse);
 }
+// Sur une face plate : taille choisie (ou celle par défaut du type), en mm
+function flatSize(o) {
+  if (o.size) return o;
+  if (o.custom) return { ...o, d: o.dIn, label: `Ø ${String(o.dIn).replace('.', ',')} × ${String(o.p).replace('.', ',')}` };
+  const s = o.sizes[o.def ?? Math.min(2, o.sizes.length - 1)];
+  return { ...o, d: s.d, p: s.p, label: s.label };
+}
+const threadRing = fatLines(0x4f8cff);
+function setRing(c, n, r) {
+  const { u, w } = frame(n), pts = [];
+  for (let k = 0; k <= 48; k++) { const a = (k / 48) * Math.PI * 2; pts.push(c.clone().addScaledVector(u, r * Math.cos(a)).addScaledVector(w, r * Math.sin(a)).addScaledVector(n, 1e-3)); }
+  threadRing.geometry.dispose();
+  threadRing.geometry = new LineSegmentsGeometry();
+  threadRing.geometry.setPositions(pts.slice(1).flatMap((p, k) => [...pts[k].toArray(), ...p.toArray()]));
+  threadRing.visible = true;
+}
+// Tige filetée qui sort d'une face plate, ou trou taraudé percé dedans
+function threadOnFlat(fid, at, o) {
+  const s = flatSize(o), r = s.d / 20, before = JSON.stringify(model);
+  let n = planeOf(model.f[fid]).n.clone();
+  if (insideSolid(at.clone().addScaledVector(n, 1e-3), n, -1)) n.negate(); // vers l'extérieur de la pièce
+  let len = o.len / 10;
+  if (o.flat === 'hole') { // épaisseur de la pièce à cet endroit : le trou traverse s'il est plus profond
+    _vr.set(at.clone().addScaledVector(n, -1e-3), n.clone().negate());
+    _vr.far = Infinity;
+    const h = _vr.intersectObjects(drawing.children.filter((x) => x.isMesh))[0];
+    if (h && len >= h.distance - 1e-3) len = h.distance + 1e-3;
+  }
+  const { u, w } = frame(n), N = 32;
+  const ids = Array.from({ length: N }, (_, k) => addVertex(at.clone().addScaledVector(u, r * Math.cos((2 * Math.PI * k) / N)).addScaledVector(w, r * Math.sin((2 * Math.PI * k) / N))));
+  ids.forEach((v, k) => addEdge(v, ids[(k + 1) % N]));
+  const disc = model.f.findIndex((l) => l.length === N && l.every((v) => ids.includes(v)));
+  const fail = (msg) => { model = normalize(JSON.parse(before)); toast(msg); return false; };
+  if (disc < 0) return fail('Pas assez de place sur cette face pour ce diamètre');
+  model = extruded(model, disc, n, o.flat === 'hole' ? -len : len);
+  const dist = (v) => { const q = P(v).sub(at); return q.sub(n.clone().multiplyScalar(q.dot(n))).length(); };
+  const side = model.f.findIndex((l) => l.length === 4 && l.every((v) => Math.abs(dist(v) - r) < 1e-3));
+  const cyl = side >= 0 && cylinderAt(side);
+  if (!cyl) return fail('Le filetage n’a pas pu être posé ici');
+  threadCylinder(cyl, s);
+  return s.label;
+}
+
 function threadPickMove(ev) {
   pointer(ev);
   const f = faceUnder();
   const cyl = f && cylinderAt(f.fid);
-  setHot(cyl ? [...cyl.faces] : f ? [f.fid] : []);
-  canvas.style.cursor = cyl ? 'pointer' : 'default';
+  setHot(cyl ? [...cyl.faces] : []);
+  canvas.style.cursor = f ? 'pointer' : 'default';
   threadPick.cyl = cyl;
+  threadPick.flatAt = !cyl && f ? { fid: f.fid, p: f.point.clone() } : null;
+  threadRing.visible = false;
   if (!f) return label(null);
-  if (!cyl) return label(f.point, 'Vise le côté d’un rond épaissi (tige ou trou)');
+  if (!cyl) { // face plate : on montre où ira le rond
+    const s = flatSize(threadPick), mmStr = String(threadPick.len).replace('.', ',');
+    setRing(f.point, planeOf(model.f[f.fid]).n, s.d / 20);
+    return label(f.point, threadPick.flat === 'hole' ? `Clic : trou taraudé ${s.label}, profondeur ${mmStr} mm` : `Clic : tige filetée ${s.label} de ${mmStr} mm`);
+  }
   const o = sizeFor(threadPick, cyl), D = String(+(cyl.r * 20).toFixed(2)).replace('.', ',');
   label(f.point, cyl.outer ? `Tige Ø ${D} mm → filetage ${o.label}` : `Trou Ø ${D} mm → taraudage ${o.label}`);
 }
 function threadPickClick() {
   const cyl = threadPick.cyl;
-  if (!cyl) return toast('Clique sur le côté d’un rond épaissi : une tige ou un trou');
+  if (!cyl && threadPick.flatAt) {
+    const { fid, p } = threadPick.flatAt, o = threadPick;
+    const done = threadOnFlat(fid, p, o);
+    cancelThreadPick();
+    rebuild();
+    if (!done) return;
+    commit();
+    return toast(`${o.flat === 'hole' ? 'Trou taraudé' : 'Tige filetée'} ${done} créé${o.flat === 'hole' ? '' : 'e'}`);
+  }
+  if (!cyl) return toast('Clique sur une face ou sur le côté d’un rond');
   const o = sizeFor(threadPick, cyl);
   if (o.p >= cyl.r * 20) return toast('Le pas est trop grand pour ce rond');
   threadCylinder(cyl, o);
@@ -1932,6 +2009,7 @@ function threadPickClick() {
 function cancelThreadPick() {
   if (!threadPick) return;
   threadPick = null;
+  threadRing.visible = false;
   setHot([]);
   label(null);
   canvas.style.cursor = '';
@@ -1943,7 +2021,7 @@ function threadOptions() {
   const type = THREADS[$('#th-type').value], custom = $('#th-type').value === 'custom';
   const on = $('#th-where').value === 'on';
   const size = $('#th-size').value === 'auto' ? null : type.sizes[+$('#th-size').value];
-  if (on) return { prof: custom ? $('#th-prof').value : type.prof, p: parseFloat($('#th-p').value), custom, size: !!size, sizes: type.sizes, gap: Math.max(0, parseFloat($('#th-gap').value) || 0), left: $('#th-left').value === '1', ...(size ? { d: size.d, p: size.p, label: size.label } : {}) };
+  if (on) return { prof: custom ? $('#th-prof').value : type.prof, p: parseFloat($('#th-p').value), dIn: parseFloat($('#th-d').value), custom, size: !!size, sizes: type.sizes, def: type.def, flat: $('#th-flat').value, len: parseFloat($('#th-len').value) || 10, gap: Math.max(0, parseFloat($('#th-gap').value) || 0), left: $('#th-left').value === '1', ...(size ? { d: size.d, p: size.p, label: size.label } : {}) };
   return {
     d: custom ? parseFloat($('#th-d').value) : size.d,
     p: custom ? parseFloat($('#th-p').value) : size.p,
@@ -1961,13 +2039,14 @@ function refreshThread(resetSize) {
   if (resetSize || on !== ($('#th-size').options[0]?.value === 'auto')) $('#th-size').innerHTML = (on ? '<option value="auto" selected>Automatique (selon le diamètre du rond)</option>' : '') + type.sizes.map((s, i) => `<option value="${i}"${!on && i === (type.def ?? Math.min(2, type.sizes.length - 1)) ? ' selected' : ''}>${s.label}</option>`).join('');
   $('#th-size-row').hidden = key === 'custom';
   $('#th-custom').hidden = key !== 'custom';
-  $('#th-d-row').hidden = on;
   $('#th-kind-row').hidden = on;
-  $('#th-len-row').hidden = on || $('#th-kind').value === 'nut';
-  $('#th-ok').textContent = on ? 'Choisir le rond' : 'Créer';
+  $('#th-flat-row').hidden = !on;
+  $('#th-len-row').hidden = !on && $('#th-kind').value === 'nut';
+  $('#th-len-label').textContent = on ? 'Longueur de la tige ou profondeur du trou (mm), sur une face plate' : 'Longueur (mm)';
+  $('#th-ok').textContent = on ? 'Choisir l’endroit' : 'Créer';
   if (on) {
     $('#th-ok').disabled = false;
-    $('#th-info').textContent = 'Ensuite, clique sur le côté d’une tige (filetage extérieur) ou d’un trou (taraudage) que tu as épaissi : le filet prend sa longueur.';
+    $('#th-info').textContent = 'Ensuite, clique sur le côté d’un rond épaissi (tige : filetage extérieur, trou : taraudage), ou sur n’importe quelle face plate : la tige en sort, ou le trou y est percé là où tu cliques. Taille « automatique » : celle du rond, ou la taille courante du type sur une face plate.';
     return;
   }
   const o = threadOptions(), f = (x) => String(+x.toFixed(2)).replace('.', ',');
