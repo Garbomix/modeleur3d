@@ -77,7 +77,13 @@
     <div id="thread-dlg" class="dlg" hidden>
       <form>
         <h3>Créer un filetage</h3>
-        <label>Pièce
+        <label>Où ?
+          <select id="th-where">
+            <option value="new">Créer une nouvelle pièce</option>
+            <option value="on">Fileter un rond que j'ai dessiné (tige ou trou)</option>
+          </select>
+        </label>
+        <label id="th-kind-row">Pièce
           <select id="th-kind">
             <option value="rod">Tige filetée</option>
             <option value="bolt">Vis à tête hexagonale</option>
@@ -87,7 +93,7 @@
         <label>Type de filetage <select id="th-type"></select></label>
         <label id="th-size-row">Taille <select id="th-size"></select></label>
         <div id="th-custom" hidden>
-          <label>Diamètre (mm) <input id="th-d" type="number" value="10" min="1" step="0.1"></label>
+          <label id="th-d-row">Diamètre (mm) <input id="th-d" type="number" value="10" min="1" step="0.1"></label>
           <label>Pas (mm) <input id="th-p" type="number" value="1.5" min="0.1" step="0.05"></label>
           <label>Forme du filet <select id="th-prof"></select></label>
         </div>
