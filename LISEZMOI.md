@@ -34,7 +34,7 @@ npm run dist    (fabrique l'installeur dans le dossier dist\)
 | Trait d'une longueur exacte | Commence le trait, oriente la souris, **tape la longueur** (ex. `30`) puis **Entrée** |
 | Trait vertical | Maintenir **Maj** |
 | Arrêter le trait | **Échap** ou double-clic |
-| Créer une face | Revenir cliquer sur un point déjà posé : le contour fermé se remplit (il doit être plat) |
+| Créer une face | Revenir cliquer sur un point déjà posé : le contour fermé se remplit (il doit être plat). Une face a disparu ? **Repasse au crayon sur un de ses bords** : elle revient |
 | Épaissir | Icône ⬆ ou touche **P** : clic sur une face, bouge la souris, clic. Ou **tape l'épaisseur** puis **Entrée**. Vers l'extérieur le volume grandit, vers l'intérieur il se **creuse**. La face s'aimante **au niveau des autres faces** : enfoncée jusqu'à la face d'en face, elle fait un **trou** ; ramenée au niveau d'une face voisine, la bosse disparaît |
 | Pivoter | Icône ↻ ou touche **R** : clic sur un point de la pièce (pivot), clic pour la direction de départ, clic pour l'angle. Tourne **par pas de 15°** ; garde **Alt** enfoncé pour tourner **librement**. Ou **tape l'angle** puis **Entrée** |
 | Compas (ronds, arcs) | Icône compas ou touche **C** : clic sur le **point A** (centre), clic sur le **point B** (rayon), puis tourne la souris autour : l'arc suit ton geste et **se ferme tout seul en rond** quand tu as fait le tour. Clic avant pour garder un arc (demi-cercle = 180°). **Molette** : nombre de segments. Tape le rayon ou l'angle puis **Entrée** |
