@@ -61,12 +61,48 @@
     <button data-tool="measure" title="Mètre (T)">
       <svg viewBox="0 0 24 24"><rect x="2" y="6" width="13" height="13" rx="3" fill="#f2c94c" stroke="#3a3a3a" stroke-width="1.2"/><circle cx="8.5" cy="12.5" r="3" fill="#fff6d6" stroke="#3a3a3a" stroke-width="1"/><path d="M15 15h7v4h-7z" fill="#fff6d6" stroke="#3a3a3a" stroke-width="1.1" stroke-linejoin="round"/><path d="M17 15v2M19 15v1.4M21 15v2" stroke="#3a3a3a" stroke-width=".9"/></svg>
     </button>
+    <button data-tool="eraser" title="Gomme (E)">
+      <svg viewBox="0 0 24 24"><path d="M3.8 15.6l9.4-9.4a2 2 0 0 1 2.8 0l3.8 3.8a2 2 0 0 1 0 2.8l-7.6 7.6H8.6z" fill="#f28b9b" stroke="#3a3a3a" stroke-width="1.2" stroke-linejoin="round"/><path d="M3.8 15.6l4.8 4.8h3.6l2.3-2.3-6-6z" fill="#fff" stroke="#3a3a3a" stroke-width="1.2" stroke-linejoin="round"/><path d="M12 20.4h8.5" stroke="#3a3a3a" stroke-width="1.2" stroke-linecap="round"/></svg>
+    </button>
+    <span class="sep"></span>
+    <button id="thread-btn" title="Filetage (vis, écrou, tige filetée)">
+      <svg viewBox="0 0 24 24"><path d="M8 2.5h8l1.5 3h-11z" fill="#9aa3b2" stroke="#3a3a3a" stroke-width="1.1" stroke-linejoin="round"/><rect x="9" y="5.5" width="6" height="16" rx="1" fill="#c9ced8" stroke="#3a3a3a" stroke-width="1.1"/><path d="M9 8.5l6-1.6M9 11.5l6-1.6M9 14.5l6-1.6M9 17.5l6-1.6M9 20.5l6-1.6" stroke="#3a3a3a" stroke-width="1.1"/></svg>
+    </button>
   </nav>
 
   <main id="viewport">
     <div id="cursor" hidden><span id="cursor-label"></span></div>
     <div id="measure" hidden></div>
     <div id="ctxmenu" hidden><button id="ctx-delete">Supprimer</button></div>
+    <div id="thread-dlg" class="dlg" hidden>
+      <form>
+        <h3>Créer un filetage</h3>
+        <label>Pièce
+          <select id="th-kind">
+            <option value="rod">Tige filetée</option>
+            <option value="bolt">Vis à tête hexagonale</option>
+            <option value="nut">Écrou (filetage intérieur)</option>
+          </select>
+        </label>
+        <label>Type de filetage <select id="th-type"></select></label>
+        <label id="th-size-row">Taille <select id="th-size"></select></label>
+        <div id="th-custom" hidden>
+          <label>Diamètre (mm) <input id="th-d" type="number" value="10" min="1" step="0.1"></label>
+          <label>Pas (mm) <input id="th-p" type="number" value="1.5" min="0.1" step="0.05"></label>
+          <label>Forme du filet <select id="th-prof"></select></label>
+        </div>
+        <label id="th-len-row">Longueur (mm) <input id="th-len" type="number" value="20" min="1" step="1"></label>
+        <label>Sens du filet
+          <select id="th-left">
+            <option value="0">À droite (normal)</option>
+            <option value="1">À gauche</option>
+          </select>
+        </label>
+        <label>Jeu pour l'impression 3D (mm) <input id="th-gap" type="number" value="0.2" min="0" step="0.05"></label>
+        <p id="th-info"></p>
+        <div class="dlg-buttons"><button type="button" id="th-cancel">Annuler</button><button type="submit" id="th-ok">Créer</button></div>
+      </form>
+    </div>
   </main>
 
   <footer id="status">
