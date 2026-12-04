@@ -47,3 +47,17 @@ body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto auto 1f
 #ctxmenu { position: absolute; z-index: 30; min-width: 150px; padding: 4px 0; background: #fff; border: 1px solid #cfcfcf; border-radius: 6px; box-shadow: 0 6px 20px #0004; }
 #ctxmenu button { display: block; width: 100%; padding: 6px 14px; border: 0; background: none; font: inherit; text-align: left; color: #c62828; cursor: default; }
 #ctxmenu button:hover { background: #fdecea; }
+
+/* Fenêtre Filetage */
+#toolbar .sep { width: 1px; margin: 4px 6px; background: #cfcfcf; }
+.dlg { position: absolute; inset: 0; z-index: 40; display: grid; place-items: center; background: #0006; }
+.dlg[hidden], .dlg [hidden] { display: none; }
+.dlg form { width: 400px; max-width: calc(100% - 32px); max-height: calc(100% - 32px); overflow: auto; padding: 16px 18px; background: #fff; border-radius: 10px; box-shadow: 0 12px 40px #0006; user-select: text; }
+.dlg h3 { margin: 0 0 12px; font-size: 15px; }
+.dlg label { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; color: #444; }
+.dlg select, .dlg input { font: inherit; padding: 5px 6px; border: 1px solid #c4c4c4; border-radius: 5px; background: #fff; }
+.dlg #th-info { margin: 4px 0 12px; padding: 8px 10px; background: #f2f5fb; border-radius: 6px; color: #2c3e66; }
+.dlg-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+.dlg-buttons button { font: inherit; padding: 6px 14px; border-radius: 5px; border: 1px solid #c4c4c4; background: #f4f4f4; cursor: pointer; }
+.dlg-buttons button[type=submit] { background: #2f6fde; border-color: #2f6fde; color: #fff; }
+.dlg-buttons button:disabled { opacity: .5; cursor: default; }
