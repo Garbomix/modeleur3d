@@ -39,8 +39,11 @@ npm run dist    (fabrique l'installeur dans le dossier dist\)
 | Pivoter | Icône ↻ ou touche **R** : clic sur un point de la pièce (pivot), clic pour la direction de départ, clic pour l'angle. Tourne **par pas de 15°** ; garde **Alt** enfoncé pour tourner **librement**. Ou **tape l'angle** puis **Entrée** |
 | Compas (ronds, arcs) | Icône compas ou touche **C** : clic sur le **point A** (centre), clic sur le **point B** (rayon), puis tourne la souris autour : l'arc suit ton geste et **se ferme tout seul en rond** quand tu as fait le tour. Clic avant pour garder un arc (demi-cercle = 180°). **Molette** : nombre de segments. Tape le rayon ou l'angle puis **Entrée** |
 | Mètre | Icône mètre ou touche **T** : clic sur un **point A**, puis sur un **point B** : la distance s'affiche (les points s'accrochent aux coins, milieux, arêtes et faces) |
+| Gomme | Icône gomme ou touche **E** : clic sur un trait pour l'effacer, ou **glisse** sur plusieurs traits (ils passent en rouge) puis lâche. Effacer un trait entre deux faces du même plan les fusionne |
+| Copier-coller | Clic sur la pièce avec la main ✋, **Ctrl+C**, puis **Ctrl+V** : la copie suit la souris, clic pour la poser |
+| Filetage | Icône vis : choisis la pièce (**tige filetée**, **vis à tête hexagonale** ou **écrou**), le type (métrique ISO, pas fin, UNC, UNF, gaz BSP, trapézoïdal, carré, rond, dents de scie ou personnalisé), la taille, la longueur, le sens (droite/gauche) et le **jeu pour l'impression 3D**. Puis clic pour la poser : sur une face, elle se met droite dessus |
 | Déplacer une pièce | Icône ✥ ou touche **M** : survole la pièce, ses points s'affichent (vert : coins, turquoise : milieux, bleu : centres des faces). Clic sur un point, puis clic sur la destination (elle s'accroche aux points des autres pièces). Ou **tape une distance** puis **Entrée** |
-| Exporter pour l'impression 3D | **Fichier → Exporter STL…** (fichier en mm, axe Z vers le haut) |
+| Exporter pour l'impression 3D | **Fichier → Exporter STL…** (fichier en mm, axe Z vers le haut). Si une pièce n'est pas fermée (une face manque), les bords ouverts et les faces autour passent **en rouge** et le logiciel te prévient avant d'exporter |
 | Unités | Menu **Paramètres → Unités** : millimètres (par défaut) ou centimètres |
 | Tourner la vue | Clic droit + glisser |
 | Déplacer la vue | Clic molette + glisser |
