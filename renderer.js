@@ -605,9 +605,10 @@ function translated(src, verts, d) {
 function compact() {
   const used = new Set([...model.e.flat(), ...model.f.flat(), ...model.h.flat(2)]);
   if (chain !== null) used.add(chain);
-  const map = new Map(), v = [];
-  model.v.forEach((p, i) => { if (used.has(i)) { map.set(i, v.length); v.push(p); } });
+  const map = new Map(), v = [], vg = [];
+  model.v.forEach((p, i) => { if (used.has(i)) { map.set(i, v.length); v.push(p); vg.push(model.vg?.[i] ?? 0); } });
   model.v = v;
+  model.vg = vg;
   model.e = model.e.map((e) => e.map((i) => map.get(i)));
   model.f = model.f.map((f) => f.map((i) => map.get(i)));
   model.h = model.h.map((hs) => hs.map((h) => h.map((i) => map.get(i))));
@@ -835,8 +836,10 @@ function nearestVertex(mx, my, tol, skip) {
   return best < 0 ? null : { p: P(best), type: 'vertex', index: best };
 }
 
-function nearestEdge(mx, my, tol, skip) {
+// front : seulement les traits qu'on voit (pas ceux cachés derrière une face)
+function nearestEdge(mx, my, tol, skip, front = false) {
   let best = null;
+  const cands = [];
   const sv = screenVerts(), soft = softOf === model ? softEdges : null;
   model.e.forEach(([a, b], i) => {
     const ax = sv[a * 3], ay = sv[a * 3 + 1], bx = sv[b * 3], by = sv[b * 3 + 1];
@@ -849,13 +852,25 @@ function nearestEdge(mx, my, tol, skip) {
     if (t <= 0.02 || t >= 0.98) return;
     const d = Math.hypot(ax + t * dx - mx, ay + t * dy - my);
     if (d >= tol) return;
-    tol = d;
+    if (!front) tol = d;
     let s = rayToSegment(A, B); // position exacte sur le trait en 3D (l'écran déforme les distances)
     const mid = Math.abs(s - 0.5) < 0.05;
     if (mid) s = 0.5;
     best = { p: A.lerp(B, s), type: mid ? 'mid' : 'edge', index: i };
+    cands.push([d, best]);
   });
-  return best;
+  if (!front) return best;
+  return cands.sort((x, y) => x[0] - y[0]).map((c) => c[1]).find((c) => visibleAt(c.p)) ?? null;
+}
+
+// Rien ne cache ce point (aucune face entre la caméra et lui) ?
+const _vr = new THREE.Raycaster();
+function visibleAt(p) {
+  const o = camera.position, dist = o.distanceTo(p);
+  _vr.set(o, p.clone().sub(o).normalize());
+  _vr.far = dist;
+  const h = _vr.intersectObjects(drawing.children.filter((x) => x.isMesh))[0];
+  return !h || h.distance >= dist - Math.max(1e-4, dist * 2e-3);
 }
 
 // Position (0 à 1) sur le segment AB du point le plus proche du rayon de la souris
@@ -1168,6 +1183,7 @@ function pushed(d) {
   const r = extruded(local.m, local.fi, n, d, solid), a = local.rest, off = a.v.length;
   return {
     v: [...a.v, ...r.v],
+    vg: [...a.v.map((_, i) => a.vg?.[i] ?? 0), ...r.v.map((_, i) => r.vg?.[i] ?? 0)],
     e: [...a.e, ...r.e.map(([x, y]) => [x + off, y + off])],
     f: [...a.f, ...r.f.map((l) => l.map((x) => x + off))],
     h: [...a.h, ...r.h.map((hs) => hs.map((hl) => hl.map((x) => x + off)))],
@@ -1554,10 +1570,14 @@ let erase = null; // traits marqués pendant qu'on glisse
 const eraseLines = fatLines(0xff3b30);
 function eraserMove(ev) {
   const [mx, my] = pointer(ev);
-  const e = nearestEdge(mx, my, 8);
-  canvas.style.cursor = e ? 'pointer' : 'default';
-  if (erase && e) erase.add(e.index);
-  setFatLines(eraseLines, [...new Set([...(erase ?? []), ...(e ? [e.index] : [])])].map((i) => model.e[i]));
+  let e = nearestEdge(mx, my, 8, null, true); // seulement les traits qu'on voit
+  const f = !e && faceUnder();
+  const g = e ? groupOfVert(model.e[e.index][0]) : f ? groupOfVert(model.f[f.fid][0]) : 0;
+  const parts = g ? groupParts(g).edges : e ? [e.index] : []; // un objet s'efface en entier
+  canvas.style.cursor = parts.length ? 'pointer' : 'default';
+  if (erase) parts.forEach((i) => erase.add(i));
+  setHot(g ? groupParts(g).faces : []);
+  setFatLines(eraseLines, [...new Set([...(erase ?? []), ...parts])].filter((i) => !(softOf === model && softEdges.has(i))).map((i) => model.e[i]));
 }
 function finishErase() {
   const set = erase;
@@ -1566,6 +1586,9 @@ function finishErase() {
   if (!set?.size) return;
   sel.faces.clear();
   sel.edges = set;
+  // Les objets touchés partent en entier, faces comprises
+  new Set([...set].map((i) => groupOfVert(model.e[i][0])).filter(Boolean)).forEach((g) => groupParts(g).faces.forEach((i) => sel.faces.add(i)));
+  setHot([]);
   deleteSelection();
   if (lastMouse) onMove(lastMouse);
 }
@@ -1578,11 +1601,12 @@ function cancelErase() {
 let clip = null; // pièces copiées
 let paste = null; // collage en cours : la copie suit la souris
 function subModel(verts) {
-  const map = new Map(), v = [];
-  verts.forEach((i) => { map.set(i, v.length); v.push([...model.v[i]]); });
+  const map = new Map(), v = [], vg = [];
+  verts.forEach((i) => { map.set(i, v.length); v.push([...model.v[i]]); vg.push(model.vg?.[i] ?? 0); });
   const fs = model.f.flatMap((l, i) => (l.every((x) => verts.has(x)) ? [i] : []));
   return {
     v,
+    vg,
     e: model.e.filter(([a, b]) => verts.has(a) && verts.has(b)).map(([a, b]) => [map.get(a), map.get(b)]),
     f: fs.map((i) => model.f[i].map((x) => map.get(x))),
     h: fs.map((i) => (model.h[i] ?? []).map((hl) => hl.map((x) => map.get(x)))),
@@ -1635,6 +1659,10 @@ function pasteMove(ev) {
 function pasteClick() {
   if (!paste.at) return;
   const { clip: c, anchor, at, q } = paste, off = model.v.length;
+  model.vg = model.v.map((_, i) => model.vg?.[i] ?? 0);
+  const renum = new Map(); // chaque objet collé devient un nouvel objet
+  let next = Math.max(0, ...model.vg) + 1;
+  c.v.forEach((_, i) => { const g = c.vg?.[i] ?? 0; if (g && !renum.has(g)) renum.set(g, next++); model.vg.push(renum.get(g) ?? 0); });
   model.v.push(...c.v.map((p) => new V3(...p).sub(anchor).applyQuaternion(q).add(at).toArray()));
   model.e.push(...c.e.map(([a, b]) => [a + off, b + off]));
   model.f.push(...c.f.map((l) => l.map((x) => x + off)));
@@ -1758,6 +1786,7 @@ function threadModel(o) {
   const flip = o.left ? -1 : 1; // filet à gauche : la même pièce vue dans un miroir
   return {
     v: v.map(([x, y, z]) => [x / 10, y / 10, (flip * z) / 10]),
+    vg: o.surface ? undefined : v.map(() => 1), // une vis, un écrou… forment un seul objet
     e: [...e].map((k) => k.split(',').map(Number)),
     f: o.left ? f.map((l) => [...l].reverse()) : f,
     h,
@@ -1963,13 +1992,39 @@ thDlg.querySelector('form').onsubmit = (ev) => {
   startPaste(threadModel(o), true, `Clic pour poser ${what} ${o.label} (sur une face, elle se met droite dessus) · Échap : annuler`);
 };
 
+// ---------- Objets (vis, écrous… : une seule pièce qu'on choisit d'un clic) ----------
+const groupOfVert = (i) => model.vg?.[i] ?? 0;
+function groupParts(g) {
+  const faces = model.f.flatMap((l, i) => (groupOfVert(l[0]) === g ? [i] : []));
+  const edges = model.e.flatMap(([a], i) => (groupOfVert(a) === g ? [i] : []));
+  return { faces, edges };
+}
+
 // ---------- Sélection ----------
 function pickAt(ev) {
   const [mx, my] = pointer(ev);
-  const e = nearestEdge(mx, my, 6);
-  if (e) return { kind: 'edges', index: e.index };
   const f = faceUnder();
+  const e = nearestEdge(mx, my, 6, null, true);
+  const g = e ? groupOfVert(model.e[e.index][0]) : f ? groupOfVert(model.f[f.fid][0]) : 0;
+  if (g) return { kind: 'group', group: g, ...groupParts(g) }; // un objet se choisit en entier
+  if (e) return { kind: 'edges', index: e.index };
   return f ? { kind: 'faces', index: f.fid } : null;
+}
+// Toute la pièce sous la souris (double-clic)
+function pickPiece(ev) {
+  const pick = pickAt(ev);
+  if (!pick || pick.kind === 'group') return pick;
+  const pc = pieceOf(pick.kind === 'faces' ? model.f[pick.index][0] : model.e[pick.index][0]);
+  return { kind: 'group', faces: [...pc.faces], edges: model.e.flatMap(([a], i) => (pc.verts.has(a) ? [i] : [])) };
+}
+function toggleParts(pick) {
+  if (pick.kind !== 'group') {
+    const set = sel[pick.kind];
+    return set.has(pick.index) ? set.delete(pick.index) : set.add(pick.index);
+  }
+  const all = pick.faces.every((i) => sel.faces.has(i));
+  pick.faces.forEach((i) => (all ? sel.faces.delete(i) : sel.faces.add(i)));
+  pick.edges.forEach((i) => (all ? sel.edges.delete(i) : sel.edges.add(i)));
 }
 
 function clearSelection() {
@@ -1983,16 +2038,13 @@ function selectMove(ev) {
   if (box) return updateBox(ev);
   const pick = pickAt(ev);
   canvas.style.cursor = pick ? 'pointer' : 'default'; // la main
-  setHot(pick?.kind === 'faces' ? [pick.index] : []);
+  setHot(pick?.kind === 'faces' ? [pick.index] : pick?.kind === 'group' ? pick.faces : []);
 }
 
 function selectClick(ev) {
   const pick = pickAt(ev);
   if (!ev.shiftKey) { sel.faces.clear(); sel.edges.clear(); }
-  if (pick) {
-    const set = sel[pick.kind];
-    set.has(pick.index) ? set.delete(pick.index) : set.add(pick.index);
-  }
+  if (pick) toggleParts(pick);
   rebuild();
 }
 
@@ -2023,7 +2075,8 @@ function finishBox(ev) {
 const ctxEl = $('#ctxmenu');
 function openContext(ev) {
   const pick = pickAt(ev);
-  if (pick && !sel[pick.kind].has(pick.index)) { sel.faces.clear(); sel.edges.clear(); sel[pick.kind].add(pick.index); rebuild(); }
+  const chosen = pick && (pick.kind === 'group' ? pick.faces.every((i) => sel.faces.has(i)) : sel[pick.kind].has(pick.index));
+  if (pick && !chosen) { sel.faces.clear(); sel.edges.clear(); toggleParts(pick); rebuild(); }
   if (!sel.faces.size && !sel.edges.size) return;
   const r = view.getBoundingClientRect();
   Object.assign(ctxEl.style, { left: ev.clientX - r.left + 'px', top: ev.clientY - r.top + 'px' });
@@ -2034,8 +2087,12 @@ function openContext(ev) {
 function deleteSelection() {
   ctxEl.hidden = true;
   const gone = [...sel.edges].map((i) => model.e[i]);
-  const usesEdge = (loop, [a, b]) => loop.some((v, k) => { const w = loop[(k + 1) % loop.length]; return (v === a && w === b) || (v === b && w === a); });
-  const usersOf = (ed) => model.f.flatMap((l, i) => ([l, ...model.h[i]].some((x) => usesEdge(x, ed)) ? [i] : []));
+  const users = new Map(); // faces de chaque trait, calculées une seule fois
+  model.f.forEach((l, i) => [l, ...model.h[i]].forEach((x) => x.forEach((v, k) => {
+    const kk = edgeKey(v, x[(k + 1) % x.length]);
+    users.has(kk) ? users.get(kk).add(i) : users.set(kk, new Set([i]));
+  })));
+  const usersOf = ([a, b]) => [...(users.get(edgeKey(a, b)) ?? [])];
   const samePlane = (i, j) => {
     const p = planeOf(model.f[i]), q = planeOf(model.f[j]);
     return p && q && Math.abs(Math.abs(p.n.dot(q.n)) - 1) < 1e-6 && Math.abs(p.n.dot(q.pts[0]) - p.n.dot(p.pts[0])) < 1e-3;
@@ -2043,6 +2100,7 @@ function deleteSelection() {
   const drop = new Set(sel.faces), merged = new Set();
   for (const ed of gone) {
     const users = usersOf(ed);
+    if (users.every((i) => drop.has(i))) continue; // ses faces partent déjà
     if (users.length === 2 && samePlane(users[0], users[1])) users.forEach((i) => merged.add(i));
     else users.forEach((i) => drop.add(i));
   }
@@ -2140,7 +2198,15 @@ canvas.addEventListener('pointerup', (e) => {
   else if (tool === 'measure') measureClick();
   else selectClick(e);
 });
-canvas.addEventListener('dblclick', () => tool === 'pencil' && stopChain());
+canvas.addEventListener('dblclick', (e) => {
+  if (tool === 'pencil') return stopChain();
+  if (tool === 'select' && !paste && !threadPick) { // double-clic : toute la pièce
+    const pick = pickPiece(e);
+    if (!e.shiftKey) { sel.faces.clear(); sel.edges.clear(); }
+    if (pick) toggleParts(pick);
+    rebuild();
+  }
+});
 document.querySelectorAll('[data-tool]').forEach((b) => (b.onclick = () => setTool(b.dataset.tool)));
 
 // ---------- Fichier ----------
