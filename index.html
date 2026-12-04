@@ -83,6 +83,12 @@
             <option value="on">Fileter un rond que j'ai dessiné (tige ou trou)</option>
           </select>
         </label>
+        <label id="th-flat-row" hidden>Sur une face plate
+          <select id="th-flat">
+            <option value="rod">Faire sortir une tige filetée</option>
+            <option value="hole">Percer un trou taraudé</option>
+          </select>
+        </label>
         <label id="th-kind-row">Pièce
           <select id="th-kind">
             <option value="rod">Tige filetée</option>
@@ -97,7 +103,7 @@
           <label>Pas (mm) <input id="th-p" type="number" value="1.5" min="0.1" step="0.05"></label>
           <label>Forme du filet <select id="th-prof"></select></label>
         </div>
-        <label id="th-len-row">Longueur (mm) <input id="th-len" type="number" value="20" min="1" step="1"></label>
+        <label id="th-len-row"><span id="th-len-label">Longueur (mm)</span> <input id="th-len" type="number" value="20" min="1" step="1"></label>
         <label>Sens du filet
           <select id="th-left">
             <option value="0">À droite (normal)</option>
