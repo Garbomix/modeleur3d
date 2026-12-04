@@ -196,7 +196,16 @@ function crossing(A, B, C, D) {
 }
 
 // Ajoute un trait de a à b, puis recalcule les faces des plans touchés. Renvoie true si une nouvelle face est née.
-const addEdge = (a, b) => remakeFaces(insertEdge(a, b));
+function addEdge(a, b) {
+  let added = insertEdge(a, b);
+  // Trait repassé sur des traits déjà là : il peut refermer une face qui manque
+  if (!added.length && a !== b) {
+    const A = P(a), B = P(b);
+    const pts = [a, ...model.v.flatMap((_, i) => { const t = i !== a && i !== b ? onSegment(P(i), A, B) : null; return t === null ? [] : [[t, i]]; }).sort((x, y) => x[0] - y[0]).map((x) => x[1]), b];
+    added = pts.slice(1).map((v, k) => [pts[k], v]).filter(([x, y]) => edgeIndex(x, y) >= 0);
+  }
+  return remakeFaces(added);
+}
 
 // Ajoute un trait de a à b, coupé là où il croise d'autres traits ou passe sur des points. Renvoie les morceaux ajoutés.
 function insertEdge(a, b) {
