@@ -124,9 +124,14 @@ function moveCamera(dt) {
   orbit.target.add(step);
   if (lastMouse) onMove(lastMouse);
 }
+let frameNo = 0; // change à chaque image : les positions à l'écran sont recalculées au besoin
+let moveQueued = false; // survol à recalculer (une seule fois par image, même si la souris bouge plusieurs fois)
+const queueMove = () => (moveQueued = true);
 renderer.setAnimationLoop(() => {
   moveCamera(Math.min(clock.getDelta(), 0.1));
-  if (orbit.update() && lastMouse) onMove(lastMouse);
+  if (orbit.update()) moveQueued = true;
+  frameNo++;
+  if (moveQueued && lastMouse) { moveQueued = false; onMove(lastMouse); }
   const dist = camera.position.distanceTo(orbit.target);
   grid.material.uniforms.uFade.value = axisFade.uFade.value = Math.max(40, dist * 6);
   grid.material.uniforms.uCenter.value.copy(orbit.target);
@@ -196,19 +201,23 @@ const addEdge = (a, b) => remakeFaces(insertEdge(a, b));
 // Ajoute un trait de a à b, coupé là où il croise d'autres traits ou passe sur des points. Renvoie les morceaux ajoutés.
 function insertEdge(a, b) {
   if (a === b) return [];
+  const box = (i, j, x) => Math.min(model.v[i][x], model.v[j][x]) - 1e-3; // boîte d'un trait : on écarte vite ceux qui sont loin
+  const boxH = (i, j, x) => Math.max(model.v[i][x], model.v[j][x]) + 1e-3;
+  const near = (p, i, j) => [0, 1, 2].every((x) => p[x] >= box(i, j, x) && p[x] <= boxH(i, j, x));
+  const overlap = (i, j, k, l) => [0, 1, 2].every((x) => box(i, j, x) <= boxH(k, l, x) && box(k, l, x) <= boxH(i, j, x));
   for (const v of [a, b]) { // point posé au milieu d'un trait : on coupe ce trait
-    const ei = model.e.findIndex(([x, y]) => x !== v && y !== v && onSegment(P(v), P(x), P(y)) !== null);
+    const ei = model.e.findIndex(([x, y]) => x !== v && y !== v && near(model.v[v], x, y) && onSegment(P(v), P(x), P(y)) !== null);
     if (ei >= 0) splitEdge(ei, P(v));
   }
   const A = P(a), B = P(b);
   const cuts = [{ t: 0, v: a }, { t: 1, v: b }];
-  model.v.forEach((_, i) => {
-    if (i === a || i === b) return;
+  model.v.forEach((q, i) => {
+    if (i === a || i === b || !near(q, a, b)) return;
     const t = onSegment(P(i), A, B);
     if (t !== null) cuts.push({ t, v: i });
   });
   for (const [x, y] of [...model.e]) {
-    if (x === a || x === b || y === a || y === b) continue;
+    if (x === a || x === b || y === a || y === b || !overlap(a, b, x, y)) continue;
     const hit = crossing(A, B, P(x), P(y));
     if (hit) cuts.push({ t: hit.t, p: hit.p, x, y });
   }
@@ -450,18 +459,29 @@ function facePoint(fi, m = model) {
 function fillLoop(loop) {
   return loop.flatMap((a, k) => {
     const b = loop[(k + 1) % loop.length], A = P(a), B = P(b), on = [];
-    model.v.forEach((_, i) => { const t = i !== a && i !== b ? onSegment(P(i), A, B) : null; if (t !== null) on.push([t, i]); });
+    const lo = A.clone().min(B).subScalar(1e-3), hi = A.clone().max(B).addScalar(1e-3);
+    model.v.forEach(([x, y, z], i) => {
+      if (x < lo.x || y < lo.y || z < lo.z || x > hi.x || y > hi.y || z > hi.z || i === a || i === b) return; // loin du côté
+      const t = onSegment(P(i), A, B);
+      if (t !== null) on.push([t, i]);
+    });
     return [a, ...on.sort((x, y) => x[0] - y[0]).map((x) => x[1])];
   });
 }
 
-const edgeKey = (a, b) => (a < b ? a + '>' + b : b + '>' + a);
-const usedEdges = () => new Set(model.f.flatMap((l, i) => [l, ...model.h[i]]).flatMap((l) => l.map((v, k) => edgeKey(v, l[(k + 1) % l.length]))));
+const KEY = 1e7; // numéro unique d'un trait à partir de ses deux points
+const edgeKey = (a, b) => (a < b ? a * KEY + b : b * KEY + a);
+function usedEdges() {
+  const out = new Set();
+  model.f.forEach((l, i) => [l, ...(model.h[i] ?? [])].forEach((x) => x.forEach((v, k) => out.add(edgeKey(v, x[(k + 1) % x.length])))));
+  return out;
+}
 
 // Deux faces posées l'une sur l'autre dans un même plan s'annulent : il ne reste que les parties couvertes une seule fois.
 // C'est ce qui creuse un trou quand on enfonce une face jusqu'à la face d'en face.
 function resolvePlane(pl) {
-  const on = (i) => Math.abs(pl.n.dot(P(i)) - pl.d) < 1e-3;
+  const { x: nx, y: ny, z: nz } = pl.n;
+  const on = (i) => { const q = model.v[i]; return Math.abs(nx * q[0] + ny * q[1] + nz * q[2] - pl.d) < 1e-3; };
   const old = model.f.flatMap((l, i) => (l.every(on) && planeOf(l) ? [i] : []));
   if (old.length < 2) return;
   const { regions, at } = regionsIn(pl, on);
@@ -537,19 +557,35 @@ function extruded(src, fi, n, d, solidHint) {
 }
 
 // Pièces : groupes de points reliés entre eux par des traits ou des faces
+let _pieces = null; // groupes calculés une fois tant que le modèle ne change pas
 function pieceOf(vertex) {
-  const parent = model.v.map((_, i) => i);
-  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-  model.e.forEach(([a, b]) => (parent[find(a)] = find(b)));
-  model.f.forEach((f, k) => [...f, ...(model.h[k] ?? []).flat()].forEach((v) => (parent[find(v)] = find(f[0]))));
-  const id = find(vertex);
+  if (_pieces?.edit !== editCount || _pieces.v !== model.v || _pieces.n !== model.v.length) {
+    const parent = model.v.map((_, i) => i);
+    const find = (i) => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
+    model.e.forEach(([a, b]) => (parent[find(a)] = find(b)));
+    model.f.forEach((f, k) => [...f, ...(model.h[k] ?? []).flat()].forEach((v) => (parent[find(v)] = find(f[0]))));
+    _pieces = { edit: editCount, v: model.v, n: model.v.length, root: model.v.map((_, i) => find(i)), cache: new Map() };
+  }
+  const root = _pieces.root, id = root[vertex];
+  if (_pieces.cache.has(id)) return _pieces.cache.get(id);
+  const find = (i) => root[i];
   const verts = new Set(model.v.flatMap((_, i) => (find(i) === id ? [i] : [])));
   const faces = new Set(model.f.flatMap((f, k) => (verts.has(f[0]) ? [k] : [])));
-  return { verts, faces };
+  const pc = { verts, faces };
+  _pieces.cache.set(id, pc);
+  return pc;
 }
 
 // Points stratégiques d'une pièce : coins, milieux des traits, centres des faces
 function keyPoints(pc) {
+  if (pc.verts.size > 200) { // grosse pièce (filetage…) : les coins et centres de sa boîte suffisent
+    const box = new THREE.Box3();
+    pc.verts.forEach((i) => box.expandByPoint(P(i)));
+    const c = box.getCenter(new V3()), out = [];
+    for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) out.push({ p: new V3(x, y, z), type: 'vertex' });
+    out.push({ p: new V3(c.x, box.min.y, c.z), type: 'center' }, { p: new V3(c.x, box.max.y, c.z), type: 'center' }, { p: c, type: 'center' });
+    return out;
+  }
   const pts = [...pc.verts].map((i) => ({ p: P(i), type: 'vertex' }));
   model.e.forEach(([a, b]) => pc.verts.has(a) && pts.push({ p: P(a).lerp(P(b), 0.5), type: 'mid' }));
   pc.faces.forEach((k) => {
@@ -596,43 +632,72 @@ const badFaceMat = faceMat.clone();
 badFaceMat.color.set(0xe5484d);
 let badFaces = new Set(); // faces d'une pièce non fermée (vérification avant export)
 let shown = model; // modèle affiché (peut être un aperçu)
-function mergedMesh(m, ids, mat) {
-  const geos = [], tri = [];
-  ids.forEach((i) => {
-    const g = faceGeometry(m.f[i], m, m.h?.[i]);
-    if (!g) return;
-    geos.push(g);
-    for (let k = 0; k < g.index.count / 3; k++) tri.push(i);
-  });
-  if (!geos.length) return null;
-  const mesh = new THREE.Mesh(mergeGeometries(geos), mat);
-  geos.forEach((g) => g.dispose());
+// Un seul maillage pour plusieurs faces : triangles et quadrilatères posés directement, le reste découpé
+function mergedMesh(m, ids, mat, planes) {
+  const pos = [], nor = [], tri = [];
+  for (const i of ids) {
+    const loop = m.f[i], holes = m.h?.[i] ?? [];
+    const pl = planes ? planes[i] : planeOf(loop, m);
+    if (!pl) continue;
+    const { n, pts } = pl;
+    let all = pts, idx;
+    if (!holes.length && pts.length === 3) idx = [0, 1, 2];
+    else if (!holes.length && pts.length === 4 && convexQuad(pts, n)) idx = [0, 1, 2, 0, 2, 3];
+    else {
+      const { u, w } = frame(n);
+      const hp = holes.map((h) => h.map((k) => P(k, m)));
+      const flat = (ps) => ps.map((p) => new THREE.Vector2(p.dot(u), p.dot(w)));
+      idx = THREE.ShapeUtils.triangulateShape(flat(pts), hp.map(flat)).flat();
+      all = [...pts, ...hp.flat()];
+    }
+    for (const k of idx) { pos.push(all[k].x, all[k].y, all[k].z); nor.push(n.x, n.y, n.z); }
+    for (let k = 0; k < idx.length; k += 3) tri.push(i);
+  }
+  if (!pos.length) return null;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  const mesh = new THREE.Mesh(g, mat);
   mesh.userData.tri = tri; // triangle → numéro de face
   return mesh;
 }
+function convexQuad(p, n) {
+  for (let k = 0; k < 4; k++) {
+    const a = p[k], b = p[(k + 1) % 4], c = p[(k + 2) % 4];
+    if (b.clone().sub(a).cross(c.clone().sub(b)).dot(n) <= 0) return false;
+  }
+  return true;
+}
 
+let editCount = 0; // augmente à chaque modification affichée
+let softEdges = new Set(), softOf = null; // traits cachés du modèle
 function rebuild(m = model) {
   shown = m;
+  editCount++;
   drawing.children.forEach((o) => o.geometry.dispose());
   drawing.clear();
   const groups = [[], [], []];
+  const planes = m.f.map((l) => planeOf(l, m));
   m.f.forEach((_, i) => groups[m === model && sel.faces.has(i) ? 1 : badFaces.has(i) ? 2 : 0].push(i));
-  [faceMat, selFaceMat, badFaceMat].forEach((mat, k) => { const mesh = mergedMesh(m, groups[k], mat); if (mesh) drawing.add(mesh); });
+  [faceMat, selFaceMat, badFaceMat].forEach((mat, k) => { const mesh = mergedMesh(m, groups[k], mat, planes); if (mesh) drawing.add(mesh); });
   // Traits adoucis : entre deux faces presque dans le même plan (rond épaissi, filetage), le trait est caché
-  const normals = m.f.map((l) => planeOf(l, m)?.n);
-  const users = new Map();
+  const normals = planes.map((pl) => pl?.n);
+  const NV = m.v.length, key = (a, b) => (a < b ? a * NV + b : b * NV + a);
+  const u1 = new Map(), u2 = new Map(), many = new Set(); // les deux faces de chaque trait
   m.f.forEach((l, i) => normals[i] && [l, ...(m.h?.[i] ?? [])].forEach((x) => x.forEach((v, k) => {
-    const key = edgeKey(v, x[(k + 1) % x.length]);
-    users.set(key, [...(users.get(key) ?? []), i]);
+    const kk = key(v, x[(k + 1) % x.length]);
+    if (!u1.has(kk)) u1.set(kk, i); else if (!u2.has(kk)) u2.set(kk, i); else many.add(kk);
   })));
   const soft = ([a, b]) => {
-    const u = users.get(edgeKey(a, b));
-    if (u?.length !== 2) return false;
-    const c = Math.abs(normals[u[0]].dot(normals[u[1]]));
+    const kk = key(a, b);
+    if (!u2.has(kk) || many.has(kk)) return false;
+    const c = Math.abs(normals[u1.get(kk)].dot(normals[u2.get(kk)]));
     return c < 1 - 1e-11 && c > 0.94; // pliure de moins de 20° (un trait qui coupe une face plate reste visible)
   };
+  const softIdx = new Set(m.e.flatMap((ed, i) => (soft(ed) ? [i] : [])));
+  if (m === model) { softEdges = softIdx; softOf = model; }
   for (const selected of [false, true]) {
-    const pts = m.e.filter((ed, i) => (sel.edges.has(i) && m === model) === selected && (selected || !soft(ed))).flatMap(([a, b]) => [P(a, m), P(b, m)]);
+    const pts = m.e.filter((ed, i) => (sel.edges.has(i) && m === model) === selected && (selected || !softIdx.has(i))).flatMap(([a, b]) => [P(a, m), P(b, m)]);
     if (pts.length) drawing.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), selected ? selEdgeMat : edgeMat));
   }
   drawHot();
@@ -724,28 +789,60 @@ const SNAP_INFO = { vertex: ['Extrémité', '#2fa84f'], mid: ['Milieu', '#14b8c4
 
 // ---------- Aimantation du curseur ----------
 const ray = new THREE.Raycaster();
+// Projection à l'écran, sans créer d'objets (des dizaines de milliers de points à chaque image)
+const _pm = new THREE.Matrix4();
+let _pmFrame = -1, _W = 1, _H = 1;
+function projMat() {
+  if (_pmFrame !== frameNo) {
+    camera.updateMatrixWorld();
+    _pm.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    _W = canvas.clientWidth;
+    _H = canvas.clientHeight;
+    _pmFrame = frameNo;
+  }
+  return _pm.elements;
+}
+function project(x, y, z, out, k = 0) {
+  const e = projMat(), w = e[3] * x + e[7] * y + e[11] * z + e[15];
+  out[k] = (((e[0] * x + e[4] * y + e[8] * z + e[12]) / w + 1) / 2) * _W;
+  out[k + 1] = ((1 - (e[1] * x + e[5] * y + e[9] * z + e[13]) / w) / 2) * _H;
+  out[k + 2] = (e[2] * x + e[6] * y + e[10] * z + e[14]) / w;
+  return out;
+}
 function toScreen(p) {
-  const q = p.clone().project(camera);
-  return [((q.x + 1) / 2) * canvas.clientWidth, ((1 - q.y) / 2) * canvas.clientHeight, q.z];
+  return project(p.x, p.y, p.z, [0, 0, 0]);
+}
+// Tous les points du modèle à l'écran, calculés une fois par image
+let _scr = null, _scrKey = null;
+function screenVerts() {
+  if (!_scr || _scrKey.f !== frameNo || _scrKey.v !== model.v || _scrKey.n !== model.v.length || _scrKey.edit !== editCount) {
+    if (!_scr || _scr.length < model.v.length * 3) _scr = new Float32Array(model.v.length * 3 + 3000);
+    model.v.forEach((q, i) => project(q[0], q[1], q[2], _scr, i * 3));
+    _scrKey = { f: frameNo, v: model.v, n: model.v.length, edit: editCount };
+  }
+  return _scr;
 }
 
 function nearestVertex(mx, my, tol, skip) {
-  let best = null;
-  model.v.forEach((_, i) => {
-    if (skip?.has(i)) return;
-    const [x, y, z] = toScreen(P(i));
-    const d = Math.hypot(x - mx, y - my);
-    if (z < 1 && d < tol) { tol = d; best = { p: P(i), type: 'vertex', index: i }; }
-  });
-  return best;
+  const s = screenVerts();
+  let best = -1;
+  for (let i = 0; i < model.v.length; i++) {
+    const x = s[i * 3] - mx, y = s[i * 3 + 1] - my;
+    if (Math.abs(x) >= tol || Math.abs(y) >= tol || s[i * 3 + 2] >= 1 || skip?.has(i)) continue;
+    const d = Math.hypot(x, y);
+    if (d < tol) { tol = d; best = i; }
+  }
+  return best < 0 ? null : { p: P(best), type: 'vertex', index: best };
 }
 
 function nearestEdge(mx, my, tol, skip) {
   let best = null;
+  const sv = screenVerts(), soft = softOf === model ? softEdges : null;
   model.e.forEach(([a, b], i) => {
-    if (skip?.has(a)) return;
-    const A = P(a), B = P(b);
-    const [ax, ay, az] = toScreen(A), [bx, by, bz] = toScreen(B);
+    const ax = sv[a * 3], ay = sv[a * 3 + 1], bx = sv[b * 3], by = sv[b * 3 + 1];
+    if ((ax < mx - tol && bx < mx - tol) || (ax > mx + tol && bx > mx + tol) || (ay < my - tol && by < my - tol) || (ay > my + tol && by > my + tol)) return; // trop loin
+    if (skip?.has(a) || soft?.has(i)) return; // traits cachés (filetage, ronds) : on ne s'y accroche pas
+    const A = P(a), B = P(b), az = sv[a * 3 + 2], bz = sv[b * 3 + 2];
     const dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy;
     if (az > 1 || bz > 1 || !len) return;
     let t = ((mx - ax) * dx + (my - ay) * dy) / len;
@@ -794,8 +891,10 @@ function lineParam(o, d) {
 
 // Directions qu'on peut suivre : les 3 axes, puis celles des traits existants (parallèle)
 function directions() {
-  const out = [...WORLD_AXES];
-  for (const [a, b] of model.e) {
+  const out = [...WORLD_AXES], soft = softOf === model ? softEdges : null;
+  for (let i = 0; i < model.e.length; i++) {
+    if (soft?.has(i)) continue;
+    const [a, b] = model.e[i];
     const d = P(b).sub(P(a));
     if (d.lengthSq() < 1e-9) continue;
     d.normalize();
@@ -821,13 +920,13 @@ function onDirection(last, mx, my, skip, dirs, tol) {
   if (!best) return null;
   // … et qui s'arrête pile au niveau d'un point existant
   const [px, py] = toScreen(best.p);
+  const { d } = best, o = [0, 0, 0];
   for (let i = 0; i < model.v.length; i++) {
-    if (skip.has(i)) continue;
-    const t = P(i).sub(last).dot(best.d);
-    if (Math.abs(t) < 1e-6) continue;
-    const q = last.clone().addScaledVector(best.d, t);
-    const [x, y, z] = toScreen(q);
-    if (z < 1 && Math.hypot(x - px, y - py) < 10) return { ...best, p: q, aligned: true };
+    const [vx, vy, vz] = model.v[i];
+    const t = (vx - last.x) * d.x + (vy - last.y) * d.y + (vz - last.z) * d.z;
+    if (Math.abs(t) < 1e-6 || skip.has(i)) continue;
+    project(last.x + d.x * t, last.y + d.y * t, last.z + d.z * t, o);
+    if (o[2] < 1 && Math.hypot(o[0] - px, o[1] - py) < 10) return { ...best, p: last.clone().addScaledVector(d, t), aligned: true };
   }
   return best;
 }
@@ -884,11 +983,10 @@ function computeHover(ev, last = chain !== null ? P(chain) : null, skip = new Se
   if (!hit) return null;
 
   // Aligné : à la verticale d'un point existant
+  const o = [0, 0, 0];
   for (let i = 0; i < model.v.length; i++) {
-    if (skip.has(i)) continue;
-    const q = new V3(model.v[i][0], hit.y, model.v[i][2]);
-    const [x, y, z] = toScreen(q);
-    if (z < 1 && Math.hypot(x - mx, y - my) < 10) return { p: q, type: 'align' };
+    project(model.v[i][0], hit.y, model.v[i][2], o);
+    if (o[2] < 1 && Math.hypot(o[0] - mx, o[1] - my) < 10 && !skip.has(i)) return { p: new V3(model.v[i][0], hit.y, model.v[i][2]), type: 'align' };
   }
   return { p: hit, type: 'free' };
 }
@@ -902,7 +1000,7 @@ let move = null; // déplacement en cours : { pc, base, delta }
 let grab = null; // point stratégique visé avant de déplacer
 let typed = ''; // longueur tapée au clavier
 let lastMouse = null;
-orbit.addEventListener('change', () => lastMouse && onMove(lastMouse)); // zoom ou rotation sans bouger la souris
+orbit.addEventListener('change', queueMove); // zoom ou rotation sans bouger la souris
 
 const HINTS = {
   select: 'Clic : choisir une face ou un trait · Maj+clic : en ajouter · Glisser : sélectionner une zone · Clic droit : Supprimer · Ctrl+C puis Ctrl+V : copier-coller la pièce',
@@ -919,7 +1017,7 @@ function setTool(t) {
   stopChain();
   cancelPush();
   cancelMove();
-  cancelRotate(); cancelCompass(); cancelMeasure(); cancelErase(); cancelPaste();
+  cancelRotate(); cancelCompass(); cancelMeasure(); cancelErase(); cancelPaste(); cancelThreadPick();
   clearSelection();
   tool = t;
   document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === t));
@@ -941,6 +1039,7 @@ function label(at, text) {
 
 function onMove(ev) {
   if (paste) return pasteMove(ev);
+  if (threadPick) return threadPickMove(ev);
   if (tool === 'pencil') pencilMove(ev);
   else if (tool === 'push') pushMove(ev);
   else if (tool === 'rotate') rotateMove(ev);
@@ -1019,7 +1118,7 @@ function pushMove(ev) {
   const tol = camera.position.distanceTo(push.center) * 0.015;
   const level = push.levels.reduce((best, l) => (Math.abs(l - raw) < Math.abs((best ?? Infinity) - raw) && Math.abs(l - raw) < tol ? l : best), null);
   push.dist = level ?? raw;
-  rebuild(extruded(model, push.face, push.n, push.dist, push.solid));
+  rebuild(push.local ? pushedLocal(push.dist) : pushed(push.dist));
   label(push.center.clone().addScaledVector(push.n, push.dist / 2), show(Math.abs(push.dist)) + (level !== null ? ' · au niveau d’une face' : ''));
 }
 
@@ -1034,17 +1133,55 @@ function pushClick(ev) {
   hotFaces = new Set();
   // Hauteurs des autres faces parallèles : on s'y aimante (affleurer une face voisine, traverser jusqu'à la face d'en face)
   const levels = model.f.flatMap((l) => { const pl = planeOf(l); return pl && Math.abs(Math.abs(pl.n.dot(n)) - 1) < 1e-6 ? [n.dot(pl.pts[0]) - n.dot(center)] : []; }).filter((x) => Math.abs(x) > 1e-4);
-  push = { face, n, center, start: 0, dist: 0, levels, solid: faceOnSolid(face, n) };
+  push = { face, n, center, start: 0, dist: 0, levels };
+  // Grand modèle : on ne recalcule que la pièce touchée, le reste est remis tel quel
+  if (model.f.length > 1500) {
+    const pc = pieceOf(model.f[face][0]);
+    const inPc = model.f.flatMap((l, i) => (l.every((x) => pc.verts.has(x)) ? [i] : []));
+    const rest = new Set(model.v.flatMap((_, i) => (pc.verts.has(i) ? [] : [i])));
+    push.local = { m: subModel(pc.verts), fi: inPc.indexOf(face), rest: subModel(rest) };
+    // Le reste du modèle est dessiné une seule fois, à part, pendant qu'on tire
+    rebuild(push.local.rest);
+    restView.add(...drawing.children);
+    drawing.clear();
+    rebuild(push.local.m);
+    const saved = model;
+    model = push.local.m;
+    push.solid = faceOnSolid(push.local.fi, n);
+    model = saved;
+  } else push.solid = faceOnSolid(face, n);
   push.start = alongNormal(ev);
 }
 
+const restView = new THREE.Group(); // reste du modèle, figé pendant qu'on tire une face
+scene.add(restView);
+function clearRestView() {
+  restView.children.forEach((o) => o.geometry.dispose());
+  restView.clear();
+}
+const pushedLocal = (d) => extruded(push.local.m, push.local.fi, push.n, d, push.solid);
+
+// Modèle avec la face tirée de d (seulement la pièce touchée quand le modèle est gros)
+function pushed(d) {
+  const { face, n, solid, local } = push;
+  if (!local) return extruded(model, face, n, d, solid);
+  const r = extruded(local.m, local.fi, n, d, solid), a = local.rest, off = a.v.length;
+  return {
+    v: [...a.v, ...r.v],
+    e: [...a.e, ...r.e.map(([x, y]) => [x + off, y + off])],
+    f: [...a.f, ...r.f.map((l) => l.map((x) => x + off))],
+    h: [...a.h, ...r.h.map((hs) => hs.map((hl) => hl.map((x) => x + off)))],
+  };
+}
+
 function finishPush(dist) {
-  const { face, n } = push;
+  const m = Math.abs(dist) > 1e-6 ? pushed(dist) : null;
   push = null;
+  clearRestView();
   typed = '';
   label(null);
-  if (Math.abs(dist) > 1e-6) {
-    model = extruded(model, face, n, dist);
+  if (m) {
+    model = m;
     commit();
   }
   rebuild();
@@ -1054,6 +1191,7 @@ function cancelPush() {
   typed = '';
   if (!push) return;
   push = null;
+  clearRestView();
   label(null);
   rebuild();
 }
@@ -1463,7 +1601,7 @@ const pasteView = new THREE.Group();
 scene.add(pasteView);
 function startPaste(c, stand = false, hint = 'Clic pour poser la copie · Échap : annuler') {
   if (!c) return toast('Rien à coller : clique sur une pièce avec la main ✋, puis Ctrl+C');
-  stopChain(); cancelPush(); cancelMove(); cancelRotate(); cancelCompass(); cancelMeasure(); cancelErase(); cancelPaste();
+  stopChain(); cancelPush(); cancelMove(); cancelRotate(); cancelCompass(); cancelMeasure(); cancelErase(); cancelPaste(); cancelThreadPick();
   clearSelection();
   const box = new THREE.Box3();
   c.v.forEach((p) => box.expandByPoint(new V3(...p)));
@@ -1523,7 +1661,7 @@ function openEdges() {
     const key = edgeKey(v, x[(k + 1) % x.length]);
     count.set(key, (count.get(key) ?? 0) + 1);
   })));
-  return [...count].filter(([, c]) => c === 1).map(([key]) => key.split('>').map(Number));
+  return [...count].filter(([, c]) => c === 1).map(([key]) => [Math.floor(key / KEY), key % KEY]);
 }
 function clearBad() {
   if (!badFaces.size && !openLines.visible) return;
@@ -1572,7 +1710,7 @@ function threadModel(o) {
   const prof = PROFILES[o.prof], H = prof.h * o.p, P = o.p;
   const nut = o.kind === 'nut';
   const R0 = o.d / 2 + (nut ? o.gap / 2 : -o.gap / 2);
-  const len = nut ? Math.max(P * 2, 0.8 * o.d) : o.len;
+  const len = nut && !o.surface ? Math.max(P * 2, 0.8 * o.d) : o.len;
   const N = THREE.MathUtils.clamp(Math.round(o.d * 4), 32, 72); // points par tour
   const T = prof.fn ? Array.from({ length: 12 }, (_, k) => k / 12) : prof.pts.slice(0, -1).map(([t]) => t); // rangées par pas
   const K = T.length;
@@ -1613,22 +1751,170 @@ function threadModel(o) {
     face(hi, holeHi ? [holeHi] : []);
     for (let k = 0; k < 6; k++) face([lo[k], lo[(k + 1) % 6], hi[(k + 1) % 6], hi[k]]);
   };
-  if (o.kind === 'rod') { face([...bottom].reverse()); face(top); }
-  if (o.kind === 'bolt') { face([...bottom].reverse()); prism(hex(len), hex(len + 0.65 * o.d), top, null); }
-  if (nut) prism(hex(0), hex(len), bottom, top);
+  if (o.surface) {} // filet seul, posé dans un rond existant
+  else if (o.kind === 'rod') { face([...bottom].reverse()); face(top); }
+  else if (o.kind === 'bolt') { face([...bottom].reverse()); prism(hex(len), hex(len + 0.65 * o.d), top, null); }
+  else if (nut) prism(hex(0), hex(len), bottom, top);
   const flip = o.left ? -1 : 1; // filet à gauche : la même pièce vue dans un miroir
   return {
     v: v.map(([x, y, z]) => [x / 10, y / 10, (flip * z) / 10]),
     e: [...e].map((k) => k.split(',').map(Number)),
     f: o.left ? f.map((l) => [...l].reverse()) : f,
     h,
+    bottom,
+    top,
   };
+}
+
+// ---------- Fileter un rond déjà dessiné (tige ou trou) ----------
+// Les faces du tour d'un rond épaissi sont reliées par des traits adoucis : on les regroupe,
+// puis on vérifie qu'elles forment bien un cylindre droit et complet.
+let _adj = null;
+function adjacency() {
+  if (_adj?.edit === editCount && _adj.f === model.f) return _adj;
+  const NV = model.v.length, key = (a, b) => (a < b ? a * NV + b : b * NV + a), users = new Map();
+  model.f.forEach((l, i) => [l, ...(model.h[i] ?? [])].forEach((x) => x.forEach((v, k) => {
+    const kk = key(v, x[(k + 1) % x.length]);
+    users.has(kk) ? users.get(kk).push(i) : users.set(kk, [i]);
+  })));
+  return (_adj = { edit: editCount, f: model.f, key, users, normals: model.f.map((l) => planeOf(l)?.n), cyl: new Map() });
+}
+function cylinderAt(fid) {
+  const adj = adjacency();
+  if (adj.cyl.has(fid)) return adj.cyl.get(fid);
+  const res = findCylinder(fid, adj);
+  if (res) res.faces.forEach((i) => adj.cyl.set(i, res));
+  else adj.cyl.set(fid, null);
+  return res;
+}
+function findCylinder(fid, { key, users, normals }) {
+  if (!normals[fid]) return null;
+  const group = new Set([fid]), stack = [fid];
+  while (stack.length) {
+    const i = stack.pop(), l = model.f[i];
+    l.forEach((v, k) => {
+      const u = users.get(key(v, l[(k + 1) % l.length]));
+      if (u?.length !== 2) return;
+      const j = u[0] === i ? u[1] : u[0];
+      if (group.has(j) || !normals[j]) return;
+      const c = Math.abs(normals[i].dot(normals[j]));
+      if (c < 1 - 1e-11 && c > 0.94) { group.add(j); stack.push(j); }
+    });
+  }
+  if (group.size < 6) return null;
+  // Axe : perpendiculaire à toutes les faces du tour
+  const ns = [...group].map((i) => normals[i]);
+  let d = null, best = 0;
+  ns.forEach((n) => { const c = new V3().crossVectors(ns[0], n); if (c.length() > best) { best = c.length(); d = c; } });
+  if (!d || best < 0.3) return null;
+  d.normalize();
+  if (ns.some((n) => Math.abs(n.dot(d)) > 0.02)) return null;
+  const verts = [...new Set([...group].flatMap((i) => model.f[i]))];
+  const { u, w } = frame(d);
+  const pts = verts.map((i) => { const p = P(i); return [p.dot(u), p.dot(w), p.dot(d)]; });
+  // Cercle qui passe au mieux par les points (moindres carrés)
+  let sxx = 0, sxy = 0, syy = 0, sx = 0, sy = 0, sxz = 0, syz = 0, sz = 0;
+  pts.forEach(([x, y]) => { const z = x * x + y * y; sxx += x * x; sxy += x * y; syy += y * y; sx += x; sy += y; sxz += x * z; syz += y * z; sz += z; });
+  const n = pts.length, A = new THREE.Matrix3().set(sxx, sxy, sx, sxy, syy, sy, sx, sy, n);
+  if (Math.abs(A.determinant()) < 1e-12) return null;
+  const sol = new V3(-sxz, -syz, -sz).applyMatrix3(A.clone().invert());
+  const cx = -sol.x / 2, cy = -sol.y / 2, r = Math.sqrt(cx * cx + cy * cy - sol.z);
+  if (!(r > 0) || pts.some(([x, y]) => Math.abs(Math.hypot(x - cx, y - cy) - r) > 0.03 * r)) return null;
+  // Tour complet, et seulement deux hauteurs (un rond tiré tout droit)
+  const angles = pts.map(([x, y]) => Math.atan2(y - cy, x - cx)).sort((a, b) => a - b);
+  const gap = Math.max(...angles.map((a, k) => (k ? a - angles[k - 1] : a + 2 * Math.PI - angles.at(-1))));
+  if (gap > Math.PI / 2) return null;
+  const t0 = Math.min(...pts.map((q) => q[2])), t1 = Math.max(...pts.map((q) => q[2]));
+  if (t1 - t0 < 1e-3 || pts.some(([, , t]) => Math.min(Math.abs(t - t0), Math.abs(t - t1)) > 1e-3)) return null;
+  const bottom = verts.filter((_, k) => Math.abs(pts[k][2] - t0) < 1e-3), top = verts.filter((_, k) => Math.abs(pts[k][2] - t1) < 1e-3);
+  const axisPt = (t) => u.clone().multiplyScalar(cx).addScaledVector(w, cy).addScaledVector(d, t);
+  const outer = insideSolid(axisPt((t0 + t1) / 2), u, -1); // l'axe est dans la matière : c'est une tige
+  return { faces: group, d, u, r, t0, t1, bottom, top, base: axisPt(t0), outer };
+}
+// Taille de filetage la plus proche du diamètre du rond
+function sizeFor(o, cyl) {
+  const D = cyl.r * 20; // en mm
+  if (o.size) return o;
+  if (o.custom) return { ...o, d: D, label: `Ø ${String(+D.toFixed(2)).replace('.', ',')} × ${String(o.p).replace('.', ',')}` };
+  const s = o.sizes.reduce((a, b) => (Math.abs(b.d - D) < Math.abs(a.d - D) ? b : a));
+  return { ...o, d: s.d, p: s.p, label: s.label };
+}
+function threadCylinder(cyl, o) {
+  const len = (cyl.t1 - cyl.t0) * 10;
+  const t = threadModel({ ...o, kind: cyl.outer ? 'rod' : 'nut', len, surface: true });
+  const { d, u, base } = cyl, w = new V3().crossVectors(u, d); // repère du filet : y = axe du rond
+  const off = model.v.length;
+  model.v.push(...t.v.map(([x, y, z]) => base.clone().addScaledVector(u, x).addScaledVector(d, y).addScaledVector(w, z).toArray()));
+  // Les bords ronds des faces voisines (dessus, dessous, plaque percée) suivent maintenant le filet
+  const same = (l, ring) => l.length === ring.length && l.every((v) => ring.includes(v));
+  const swap = (l, ring) => {
+    const nl = ring.map((x) => x + off), was = planeOf(l), now = planeOf(nl);
+    return was && now && was.n.dot(now.n) < 0 ? nl.reverse() : nl;
+  };
+  model.f.forEach((l, i) => {
+    if (cyl.faces.has(i)) return;
+    for (const [ring, mine] of [[cyl.bottom, t.bottom], [cyl.top, t.top]]) {
+      if (same(l, ring)) model.f[i] = swap(l, mine);
+      model.h[i] = model.h[i].map((hl) => (same(hl, ring) ? swap(hl, mine) : hl));
+    }
+  });
+  const old = new Set(cyl.faces);
+  model.f = model.f.filter((_, i) => !old.has(i));
+  model.h = model.h.filter((_, i) => !old.has(i));
+  const used = usedEdges(), ringSet = new Set([...cyl.bottom, ...cyl.top]);
+  model.e = model.e.filter(([a, b]) => used.has(edgeKey(a, b)) || !(ringSet.has(a) || ringSet.has(b)));
+  model.e.push(...t.e.map(([a, b]) => [a + off, b + off]));
+  model.f.push(...t.f.map((l) => l.map((x) => x + off)));
+  model.h.push(...t.h.map((hs) => hs.map((hl) => hl.map((x) => x + off))));
+  compact();
+}
+
+let threadPick = null; // options du filetage à poser dans un rond
+function startThreadPick(o) {
+  stopChain(); cancelPush(); cancelMove(); cancelRotate(); cancelCompass(); cancelMeasure(); cancelErase(); cancelPaste();
+  clearSelection();
+  threadPick = o;
+  $('#hint').textContent = 'Clic sur le côté d’une tige (filetage extérieur) ou d’un trou (taraudage) · Échap : annuler';
+  if (lastMouse) onMove(lastMouse);
+}
+function threadPickMove(ev) {
+  pointer(ev);
+  const f = faceUnder();
+  const cyl = f && cylinderAt(f.fid);
+  setHot(cyl ? [...cyl.faces] : f ? [f.fid] : []);
+  canvas.style.cursor = cyl ? 'pointer' : 'default';
+  threadPick.cyl = cyl;
+  if (!f) return label(null);
+  if (!cyl) return label(f.point, 'Vise le côté d’un rond épaissi (tige ou trou)');
+  const o = sizeFor(threadPick, cyl), D = String(+(cyl.r * 20).toFixed(2)).replace('.', ',');
+  label(f.point, cyl.outer ? `Tige Ø ${D} mm → filetage ${o.label}` : `Trou Ø ${D} mm → taraudage ${o.label}`);
+}
+function threadPickClick() {
+  const cyl = threadPick.cyl;
+  if (!cyl) return toast('Clique sur le côté d’un rond épaissi : une tige ou un trou');
+  const o = sizeFor(threadPick, cyl);
+  if (o.p >= cyl.r * 20) return toast('Le pas est trop grand pour ce rond');
+  threadCylinder(cyl, o);
+  cancelThreadPick();
+  rebuild();
+  commit();
+  toast(`${cyl.outer ? 'Filetage' : 'Taraudage'} ${o.label} créé`);
+}
+function cancelThreadPick() {
+  if (!threadPick) return;
+  threadPick = null;
+  setHot([]);
+  label(null);
+  canvas.style.cursor = '';
+  $('#hint').textContent = HINTS[tool];
 }
 
 const thDlg = $('#thread-dlg');
 function threadOptions() {
   const type = THREADS[$('#th-type').value], custom = $('#th-type').value === 'custom';
-  const size = type.sizes[+$('#th-size').value];
+  const on = $('#th-where').value === 'on';
+  const size = $('#th-size').value === 'auto' ? null : type.sizes[+$('#th-size').value];
+  if (on) return { prof: custom ? $('#th-prof').value : type.prof, p: parseFloat($('#th-p').value), custom, size: !!size, sizes: type.sizes, gap: Math.max(0, parseFloat($('#th-gap').value) || 0), left: $('#th-left').value === '1', ...(size ? { d: size.d, p: size.p, label: size.label } : {}) };
   return {
     d: custom ? parseFloat($('#th-d').value) : size.d,
     p: custom ? parseFloat($('#th-p').value) : size.p,
@@ -1642,10 +1928,19 @@ function threadOptions() {
 }
 function refreshThread(resetSize) {
   const key = $('#th-type').value, type = THREADS[key];
-  if (resetSize) $('#th-size').innerHTML = type.sizes.map((s, i) => `<option value="${i}"${i === (type.def ?? Math.min(2, type.sizes.length - 1)) ? ' selected' : ''}>${s.label}</option>`).join('');
+  const on = $('#th-where').value === 'on';
+  if (resetSize || on !== ($('#th-size').options[0]?.value === 'auto')) $('#th-size').innerHTML = (on ? '<option value="auto" selected>Automatique (selon le diamètre du rond)</option>' : '') + type.sizes.map((s, i) => `<option value="${i}"${!on && i === (type.def ?? Math.min(2, type.sizes.length - 1)) ? ' selected' : ''}>${s.label}</option>`).join('');
   $('#th-size-row').hidden = key === 'custom';
   $('#th-custom').hidden = key !== 'custom';
-  $('#th-len-row').hidden = $('#th-kind').value === 'nut';
+  $('#th-d-row').hidden = on;
+  $('#th-kind-row').hidden = on;
+  $('#th-len-row').hidden = on || $('#th-kind').value === 'nut';
+  $('#th-ok').textContent = on ? 'Choisir le rond' : 'Créer';
+  if (on) {
+    $('#th-ok').disabled = false;
+    $('#th-info').textContent = 'Ensuite, clique sur le côté d’une tige (filetage extérieur) ou d’un trou (taraudage) que tu as épaissi : le filet prend sa longueur.';
+    return;
+  }
   const o = threadOptions(), f = (x) => String(+x.toFixed(2)).replace('.', ',');
   const ok = o.d > 0 && o.p > 0 && o.p < o.d && (o.kind === 'nut' || o.len > 0);
   $('#th-ok').disabled = !ok;
@@ -1663,6 +1958,7 @@ thDlg.querySelector('form').onsubmit = (ev) => {
   ev.preventDefault();
   const o = threadOptions();
   thDlg.hidden = true;
+  if ($('#th-where').value === 'on') return startThreadPick(o);
   const what = { rod: 'la tige filetée', bolt: 'la vis', nut: 'l’écrou' }[o.kind];
   startPaste(threadModel(o), true, `Clic pour poser ${what} ${o.label} (sur une face, elle se met droite dessus) · Échap : annuler`);
 };
@@ -1715,7 +2011,8 @@ function finishBox(ev) {
   const x1 = Math.min(box.x1, box.x2), x2 = Math.max(box.x1, box.x2), y1 = Math.min(box.y1, box.y2), y2 = Math.max(box.y1, box.y2);
   box = null;
   boxEl.hidden = true;
-  const inside = model.v.map((_, i) => { const [x, y, z] = toScreen(P(i)); return z < 1 && x >= x1 && x <= x2 && y >= y1 && y <= y2; });
+  const s = screenVerts();
+  const inside = model.v.map((_, i) => { const x = s[i * 3], y = s[i * 3 + 1]; return s[i * 3 + 2] < 1 && x >= x1 && x <= x2 && y >= y1 && y <= y2; });
   if (!ev.shiftKey) { sel.faces.clear(); sel.edges.clear(); }
   model.e.forEach(([a, b], i) => inside[a] && inside[b] && sel.edges.add(i));
   model.f.forEach((loop, i) => loop.every((v) => inside[v]) && sel.faces.add(i));
@@ -1822,10 +2119,11 @@ canvas.addEventListener('pointermove', (e) => {
     const r = canvas.getBoundingClientRect();
     box = { x1: down[0] - r.left, y1: down[1] - r.top };
   }
-  onMove(lastMouse);
+  queueMove();
 });
 canvas.addEventListener('pointerleave', () => { lastMouse = null; if (paste) pasteView.visible = false; $('#cursor').hidden = true; if (tool === 'move' && !move) showMarkers([]); });
 canvas.addEventListener('pointerup', (e) => {
+  if (moveQueued && lastMouse) { moveQueued = false; onMove(lastMouse); } // survol à jour avant le clic
   if (box) { down = null; return finishBox(e); }
   if (erase && e.button === 0) { down = null; return finishErase(); }
   if (!down || down[2] !== e.button || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return (down = null);
@@ -1833,6 +2131,7 @@ canvas.addEventListener('pointerup', (e) => {
   if (e.button === 2) return tool === 'select' && openContext(e); // clic droit sans bouger
   if (e.button !== 0) return;
   if (paste) return pasteClick();
+  if (threadPick) return threadPickClick();
   if (tool === 'pencil') pencilClick(e);
   else if (tool === 'push') pushClick(e);
   else if (tool === 'rotate') rotateClick();
@@ -1907,7 +2206,8 @@ async function exportSTL() {
   const open = openEdges();
   if (open.length) {
     // Surligne en rouge les faces et les bords en cause, puis demande
-    badFaces = new Set(model.f.flatMap((l, i) => ([l, ...(model.h[i] ?? [])].some((x) => x.some((v, k) => open.some(([a, b]) => edgeKey(a, b) === edgeKey(v, x[(k + 1) % x.length])))) ? [i] : [])));
+    const openSet = new Set(open.map(([a, b]) => edgeKey(a, b)));
+    badFaces = new Set(model.f.flatMap((l, i) => ([l, ...(model.h[i] ?? [])].some((x) => x.some((v, k) => openSet.has(edgeKey(v, x[(k + 1) % x.length])))) ? [i] : [])));
     rebuild();
     setFatLines(openLines, open);
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -2011,7 +2311,7 @@ addEventListener('keydown', (e) => {
   else if (k === ' ') { e.preventDefault(); setTool('select'); }
   else if (k === 'escape') {
     if (typed) { typed = ''; if (lastMouse) onMove(lastMouse); }
-    else { stopChain(); cancelPush(); cancelMove(); cancelRotate(); cancelCompass(); cancelMeasure(); cancelErase(); cancelPaste(); clearBad(); clearSelection(); ctxEl.hidden = true; }
+    else { stopChain(); cancelPush(); cancelMove(); cancelRotate(); cancelCompass(); cancelMeasure(); cancelErase(); cancelPaste(); cancelThreadPick(); clearBad(); clearSelection(); ctxEl.hidden = true; }
   }
 });
 addEventListener('keyup', (e) => {
