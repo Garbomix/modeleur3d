@@ -7,6 +7,7 @@ import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 
 const $ = (s) => document.querySelector(s);
 const api = window.api;
@@ -127,9 +128,17 @@ function moveCamera(dt) {
 let frameNo = 0; // change à chaque image : les positions à l'écran sont recalculées au besoin
 let moveQueued = false; // survol à recalculer (une seule fois par image, même si la souris bouge plusieurs fois)
 const queueMove = () => (moveQueued = true);
+let camTween = null; // caméra qui glisse vers une vue rapide
 renderer.setAnimationLoop(() => {
   moveCamera(Math.min(clock.getDelta(), 0.1));
+  if (camTween) {
+    const t = Math.min(1, (performance.now() - camTween.start) / 350), e = t * t * (3 - 2 * t);
+    camera.position.lerpVectors(camTween.p0, camTween.p1, e);
+    orbit.target.lerpVectors(camTween.t0, camTween.t1, e);
+    if (t === 1) camTween = null;
+  }
   if (orbit.update()) moveQueued = true;
+  frameTick?.();
   frameNo++;
   if (moveQueued && lastMouse) { moveQueued = false; onMove(lastMouse); }
   const dist = camera.position.distanceTo(orbit.target);
@@ -1043,7 +1052,7 @@ let lastMouse = null;
 orbit.addEventListener('change', queueMove); // zoom ou rotation sans bouger la souris
 
 const HINTS = {
-  select: 'Clic : choisir une face ou un trait · Maj+clic : en ajouter · Glisser : sélectionner une zone · Clic droit : Supprimer · Ctrl+C puis Ctrl+V : copier-coller la pièce',
+  select: 'Clic : choisir une face ou un trait · Maj+clic : en ajouter · Glisser : sélectionner une zone · Clic droit : Supprimer ou Symétrie · Ctrl+C puis Ctrl+V : copier-coller la pièce',
   pencil: "Clic : poser un point · Suis un axe (rouge, vert, bleu) pour tracer droit · Maj : bloquer l'axe · Tape une longueur puis Entrée · Échap : arrêter · Un contour fermé crée une face",
   push: "Clic sur une face, bouge la souris, puis clic · Ou tape l'épaisseur puis Entrée · Échap : annuler",
   rotate: "Clic sur une pièce : pivot (sur une face, on tourne dans le plan de la face) · 2e clic : direction de départ · 3e clic : angle (tourne par pas de 15° · Alt enfoncé : rotation libre) · Ou tape un angle puis Entrée · Échap : annuler",
@@ -2221,6 +2230,7 @@ function deleteSelection() {
   commit();
 }
 $('#ctx-delete').onclick = deleteSelection;
+document.querySelectorAll('[data-mirror]').forEach((b) => (b.onclick = () => mirrorSelection(+b.dataset.mirror)));
 
 // Longueur tapée au clavier + Entrée
 function applyTyped() {
@@ -2382,6 +2392,275 @@ async function exportSTL() {
   if (p) toast('Exporté : ' + p);
 }
 
+// ---------- Vues rapides ----------
+// Boîte qui contient tout le modèle (ou une zone par défaut s'il est vide)
+function modelBox() {
+  const box = new THREE.Box3();
+  model.v.forEach((p) => box.expandByPoint(new V3(...p)));
+  return box.isEmpty() ? new THREE.Box3(new V3(-3, 0, -3), new V3(3, 1, 3)) : box;
+}
+// dir : d'où on regarde (vers le centre du modèle) ; null = même direction, juste recadrer
+function viewTo(dir) {
+  const box = modelBox(), c = box.getCenter(new V3()), r = Math.max(box.getSize(new V3()).length() / 2, 0.3);
+  const d = (dir ?? camera.position.clone().sub(orbit.target)).clone().normalize();
+  const dist = (r / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2))) * 1.1;
+  camTween = { p0: camera.position.clone(), t0: orbit.target.clone(), p1: c.clone().addScaledVector(d, dist), t1: c, start: performance.now() };
+}
+const VIEWS = { top: new V3(0, 1, 0.0015), front: new V3(0, 0, 1), side: new V3(1, 0, 0), iso: new V3(-1, 0.75, 1), fit: null };
+document.querySelectorAll('[data-view]').forEach((b) => (b.onclick = () => viewTo(VIEWS[b.dataset.view])));
+
+// ---------- Annuler / Rétablir (boutons) ----------
+$('#undo-btn').onclick = () => undo();
+$('#redo-btn').onclick = () => redo();
+function frameTick() {
+  const u = step <= 0, r = step >= history.length - 1;
+  if ($('#undo-btn').disabled !== u) $('#undo-btn').disabled = u;
+  if ($('#redo-btn').disabled !== r) $('#redo-btn').disabled = r;
+  if (!infoEl.hidden && statsEdit !== editCount && performance.now() - statsAt > 300) updateStats();
+}
+
+// ---------- Symétrie (pièce retournée en miroir sur place) ----------
+function mirrorSelection(axis) {
+  ctxEl.hidden = true;
+  const seeds = [...[...sel.faces].map((i) => model.f[i][0]), ...[...sel.edges].map((i) => model.e[i][0])];
+  if (!seeds.length) return;
+  const verts = new Set();
+  seeds.forEach((v) => verts.has(v) || pieceOf(v).verts.forEach((i) => verts.add(i))); // la pièce entière
+  let lo = Infinity, hi = -Infinity;
+  verts.forEach((i) => { lo = Math.min(lo, model.v[i][axis]); hi = Math.max(hi, model.v[i][axis]); });
+  const c = (lo + hi) / 2;
+  model.v = model.v.map((p, i) => { if (!verts.has(i)) return p; const q = [...p]; q[axis] = 2 * c - q[axis]; return q; });
+  model.f.forEach((l, i) => { if (verts.has(l[0])) { model.f[i] = [...l].reverse(); model.h[i] = model.h[i].map((hl) => [...hl].reverse()); } });
+  clearSelection();
+  rebuild();
+  commit();
+  toast('Pièce retournée en miroir');
+}
+
+// ---------- Importer un fichier STL ----------
+// Les triangles d'un même plan qui se touchent sont regroupés en une seule face, pour pouvoir la modifier
+function stlToModel(geo) {
+  const pos = geo.attributes.position, v = [], ids = new Map(), tris = [];
+  const vid = (x, y, z) => {
+    const k = `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(z * 1e4)}`;
+    if (!ids.has(k)) { ids.set(k, v.length); v.push([x, y, z]); }
+    return ids.get(k);
+  };
+  for (let i = 0; i + 2 < pos.count; i += 3) {
+    // Fichier STL en mm, axe Z vers le haut → ici en cm, axe Y vers le haut
+    const t = [0, 1, 2].map((k) => vid(pos.getX(i + k) / 10, pos.getZ(i + k) / 10, -pos.getY(i + k) / 10));
+    if (new Set(t).size < 3) continue;
+    const [A, B, C] = t.map((k) => new V3(...v[k]));
+    const n = B.clone().sub(A).cross(C.clone().sub(A));
+    if (n.lengthSq() < 1e-16) continue;
+    n.normalize();
+    tris.push({ t, n, d: n.dot(A) });
+  }
+  const NV = v.length, key = (a, b) => (a < b ? a * NV + b : b * NV + a), users = new Map();
+  tris.forEach((tr, i) => tr.t.forEach((a, k) => { const kk = key(a, tr.t[(k + 1) % 3]); users.has(kk) ? users.get(kk).push(i) : users.set(kk, [i]); }));
+  const parent = tris.map((_, i) => i), find = (i) => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
+  users.forEach((u) => {
+    if (u.length !== 2) return;
+    const [x, y] = u.map((i) => tris[i]);
+    if (x.n.dot(y.n) > 1 - 1e-6 && Math.abs(x.d - y.d) < 1e-4) parent[find(u[0])] = find(u[1]); // même plan
+  });
+  const groups = new Map();
+  tris.forEach((_, i) => { const r = find(i); groups.has(r) ? groups.get(r).push(i) : groups.set(r, [i]); });
+  const f = [], h = [], edges = new Set();
+  const addFace = (loop, holes = []) => { f.push(loop); h.push(holes); [loop, ...holes].forEach((l) => l.forEach((a, k) => edges.add(key(a, l[(k + 1) % l.length])))); };
+  groups.forEach((g) => {
+    const asTris = () => g.forEach((i) => addFace([...tris[i].t]));
+    if (g.length === 1) return asTris();
+    // Bords du groupe : les côtés qui n'appartiennent qu'à un triangle du groupe
+    const inG = new Set(g), next = new Map();
+    let bad = false;
+    g.forEach((i) => tris[i].t.forEach((a, k) => {
+      const b = tris[i].t[(k + 1) % 3];
+      if (users.get(key(a, b)).filter((j) => inG.has(j)).length !== 1) return;
+      if (next.has(a)) bad = true;
+      next.set(a, b);
+    }));
+    if (bad) return asTris();
+    const loops = [], seen = new Set();
+    for (const start of next.keys()) {
+      if (seen.has(start)) continue;
+      const loop = [];
+      let a = start;
+      while (!seen.has(a)) { seen.add(a); loop.push(a); a = next.get(a); if (a === undefined) return asTris(); }
+      if (a !== start || loop.length < 3) return asTris();
+      loops.push(loop);
+    }
+    const n = tris[g[0]].n, area = (l) => { const s = new V3(); l.forEach((x, k) => s.add(new V3(...v[x]).cross(new V3(...v[l[(k + 1) % l.length]])))); return s.dot(n) / 2; };
+    const outer = loops.filter((l) => area(l) > 0), holes = loops.filter((l) => area(l) <= 0);
+    if (outer.length !== 1) return asTris();
+    addFace(outer[0], holes);
+  });
+  return { v, e: [...edges].map((k) => [Math.floor(k / NV), k % NV]), f, h };
+}
+async function importSTL() {
+  const res = await api.openStl();
+  if (!res) return;
+  let geo;
+  try {
+    const u8 = res.data;
+    geo = new STLLoader().parse(u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength));
+  } catch { return toast("Ce fichier STL n'a pas pu être lu"); }
+  const m = stlToModel(geo);
+  if (!m.f.length) return toast('Ce fichier STL est vide');
+  const name = res.path.split(/[\\/]/).pop();
+  startPaste(m, false, `Clic pour poser ${name} (${m.f.length} faces) · Échap : annuler`);
+}
+
+// ---------- Formes toutes faites ----------
+// Dimensions en mm, base posée en y = 0, centrée ; renvoyée en cm
+function shapeModel(kind, { w, d, h, dia }) {
+  const v = [], f = [], e = new Set();
+  const pt = (x, y, z) => (v.push([x / 10, y / 10, z / 10]), v.length - 1);
+  const face = (l) => { f.push(l); l.forEach((a, k) => { const b = l[(k + 1) % l.length]; e.add(a < b ? a + ',' + b : b + ',' + a); }); };
+  const ring = (r, y, n) => Array.from({ length: n }, (_, k) => pt(r * Math.cos((2 * Math.PI * k) / n), y, -r * Math.sin((2 * Math.PI * k) / n)));
+  if (kind === 'box') {
+    const b = [pt(-w / 2, 0, -d / 2), pt(w / 2, 0, -d / 2), pt(w / 2, 0, d / 2), pt(-w / 2, 0, d / 2)];
+    const t = [pt(-w / 2, h, -d / 2), pt(w / 2, h, -d / 2), pt(w / 2, h, d / 2), pt(-w / 2, h, d / 2)];
+    face([...b].reverse());
+    face(t);
+    for (let k = 0; k < 4; k++) face([b[k], b[(k + 1) % 4], t[(k + 1) % 4], t[k]]);
+  } else if (kind === 'cyl' || kind === 'cone') {
+    const N = 32, b = ring(dia / 2, 0, N);
+    face([...b].reverse());
+    if (kind === 'cyl') {
+      const t = ring(dia / 2, h, N);
+      face(t);
+      for (let k = 0; k < N; k++) face([b[k], b[(k + 1) % N], t[(k + 1) % N], t[k]]);
+    } else {
+      const top = pt(0, h, 0);
+      for (let k = 0; k < N; k++) face([b[k], b[(k + 1) % N], top]);
+    }
+  } else if (kind === 'sphere') {
+    const R = dia / 2, LAT = 12, N = 24, rows = [];
+    for (let i = 1; i < LAT; i++) { const a = (Math.PI * i) / LAT; rows.push(ring(R * Math.sin(a), R - R * Math.cos(a), N)); }
+    const bottom = pt(0, 0, 0), top = pt(0, 2 * R, 0);
+    for (let k = 0; k < N; k++) face([rows[0][(k + 1) % N], rows[0][k], bottom]);
+    for (let i = 0; i + 1 < rows.length; i++) for (let k = 0; k < N; k++) face([rows[i][k], rows[i][(k + 1) % N], rows[i + 1][(k + 1) % N], rows[i + 1][k]]);
+    const last = rows.at(-1);
+    for (let k = 0; k < N; k++) face([last[k], last[(k + 1) % N], top]);
+  }
+  return { v, e: [...e].map((k) => k.split(',').map(Number)), f, h: f.map(() => []) };
+}
+const shapeDlg = $('#shape-dlg');
+const SHAPE_NAMES = { box: 'la boîte', cyl: 'le cylindre', sphere: 'la sphère', cone: 'le cône' };
+function refreshShape() {
+  const k = $('#sh-kind').value;
+  $('#sh-w-row').hidden = $('#sh-d-row').hidden = k !== 'box';
+  $('#sh-dia-row').hidden = k === 'box';
+  $('#sh-h-row').hidden = k === 'sphere';
+}
+$('#sh-kind').onchange = refreshShape;
+$('#shapes-btn').onclick = () => { closeMenus(); refreshShape(); shapeDlg.hidden = false; };
+$('#sh-cancel').onclick = () => (shapeDlg.hidden = true);
+shapeDlg.querySelector('form').onsubmit = (ev) => {
+  ev.preventDefault();
+  const k = $('#sh-kind').value, num = (id) => Math.max(0.1, parseFloat($(id).value) || 10);
+  const dims = { w: num('#sh-w'), d: num('#sh-d'), h: num('#sh-h'), dia: num('#sh-dia') };
+  shapeDlg.hidden = true;
+  startPaste(shapeModel(k, dims), true, `Clic pour poser ${SHAPE_NAMES[k]} (sur une face, elle se pose dessus) · Échap : annuler`);
+};
+
+// ---------- Infos impression 3D (panneau à droite) ----------
+const infoEl = $('#infopanel');
+let statsEdit = -1, statsAt = 0;
+const MATERIALS = { pla: ['PLA', 1.24], petg: ['PETG', 1.27], abs: ['ABS', 1.04], tpu: ['TPU (souple)', 1.21] };
+const SPEEDS = { fine: ['Fine (lente)', 3], normal: ['Normale', 6], fast: ['Rapide', 12] }; // mm³ de plastique par seconde
+$('#pi-mat').innerHTML = Object.entries(MATERIALS).map(([k, [n]]) => `<option value="${k}">${n}</option>`).join('');
+$('#pi-speed').innerHTML = Object.entries(SPEEDS).map(([k, [n]]) => `<option value="${k}">${n}</option>`).join('');
+$('#pi-speed').value = 'normal';
+try {
+  const saved = JSON.parse(localStorage.getItem('impression') ?? '{}');
+  for (const id of ['pi-mat', 'pi-fill', 'pi-speed', 'pi-price']) if (saved[id] !== undefined) $('#' + id).value = saved[id];
+} catch {}
+infoEl.querySelectorAll('select, input').forEach((el) => (el.oninput = el.onchange = () => {
+  try { localStorage.setItem('impression', JSON.stringify(Object.fromEntries(['pi-mat', 'pi-fill', 'pi-speed', 'pi-price'].map((id) => [id, $('#' + id).value])))); } catch {}
+  updateStats();
+}));
+$('#info-btn').onclick = () => { infoEl.hidden = !infoEl.hidden; $('#info-btn').classList.toggle('active', !infoEl.hidden); if (!infoEl.hidden) updateStats(); };
+$('#pi-close').onclick = () => { infoEl.hidden = true; $('#info-btn').classList.remove('active'); };
+
+// Volume : chaque face compte pour (point de la face · vecteur surface) / 3, une fois toutes les faces d'une pièce
+// tournées dans le même sens (sinon le calcul ne tombe pas juste)
+function volumeAndArea() {
+  const vec = (l) => { const s = new V3(); l.forEach((x, k) => s.add(P(x).cross(P(l[(k + 1) % l.length])))); return s.multiplyScalar(0.5); };
+  const loops = model.f.map((l, i) => {
+    const out = vec(l);
+    return [l, ...(model.h[i] ?? []).map((hl) => (vec(hl).dot(out) > 0 ? [...hl].reverse() : hl))]; // trous dans l'autre sens
+  });
+  const dir = new Map(); // trait orienté → face
+  loops.forEach((ls, i) => ls.forEach((l) => l.forEach((a, k) => dir.set(a + '>' + l[(k + 1) % l.length], i))));
+  const flip = new Array(loops.length).fill(null);
+  for (let s = 0; s < loops.length; s++) {
+    if (flip[s] !== null) continue;
+    flip[s] = false;
+    const stack = [s];
+    while (stack.length) {
+      const i = stack.pop();
+      loops[i].forEach((l) => l.forEach((a, k) => {
+        const b = l[(k + 1) % l.length];
+        const [x, y] = flip[i] ? [b, a] : [a, b]; // sens réel du trait dans la face i
+        // Le voisin doit parcourir ce trait dans l'autre sens
+        for (const [j, mustFlip] of [[dir.get(y + '>' + x), false], [dir.get(x + '>' + y), true]]) {
+          if (j === undefined || j === i || flip[j] !== null) continue;
+          flip[j] = mustFlip;
+          stack.push(j);
+        }
+      }));
+    }
+  }
+  let vol = 0, area = 0;
+  const pieces = new Map();
+  loops.forEach((ls, i) => {
+    const a = ls.reduce((acc, l, k) => acc.add(vec(l)), new V3());
+    if (flip[i]) a.negate();
+    area += a.length();
+    pieceOf(ls[0][0]);
+    const id = _pieces.root[ls[0][0]];
+    pieces.set(id, (pieces.get(id) ?? 0) + P(ls[0][0]).dot(a) / 3);
+  });
+  pieces.forEach((x) => (vol += Math.abs(x)));
+  return { vol, area, pieces: pieces.size };
+}
+function fmtTime(s) {
+  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  return h ? `${h} h ${String(m).padStart(2, '0')}` : `${Math.max(1, m)} min`;
+}
+function updateStats() {
+  statsEdit = editCount;
+  statsAt = performance.now();
+  const nf = (x, d = 1) => String(+x.toFixed(d)).replace('.', ',');
+  if (!model.f.length) {
+    $('#pi-result').innerHTML = '<p class="pi-empty">Dessine ou importe une pièce pour voir sa taille, son poids et le temps d’impression.</p>';
+    return;
+  }
+  const box = modelBox(), size = box.getSize(new V3()), per = UNITS[unit].perCm;
+  const { vol, area, pieces } = volumeAndArea(); // cm³, cm²
+  const fill = THREE.MathUtils.clamp(parseFloat($('#pi-fill').value) || 0, 0, 100) / 100;
+  const [, density] = MATERIALS[$('#pi-mat').value], [, speed] = SPEEDS[$('#pi-speed').value];
+  const shell = Math.min(vol, area * 0.08); // parois et dessus/dessous : environ 0,8 mm d'épaisseur
+  const plastic = shell + Math.max(0, vol - shell) * fill; // cm³ de plastique
+  const grams = plastic * density, meters = plastic / (Math.PI * 0.0875 * 0.0875) / 100; // fil de 1,75 mm
+  const seconds = ((plastic * 1000) / speed) * 1.15 + 120; // + déplacements et chauffe
+  const price = parseFloat($('#pi-price').value) || 0;
+  const open = openEdges().length;
+  $('#pi-result').innerHTML = `
+    <div class="pi-row"><span>Taille</span><b>${nf(size.x * per)} × ${nf(size.z * per)} × ${nf(size.y * per)} ${unit}</b></div>
+    <div class="pi-row"><span>Volume de la pièce</span><b>${nf(vol, 2)} cm³</b></div>
+    <div class="pi-row"><span>Plastique utilisé</span><b>${nf(plastic, 2)} cm³</b></div>
+    <div class="pi-row big"><span>Poids</span><b>${nf(grams)} g</b></div>
+    <div class="pi-row"><span>Longueur de fil</span><b>${nf(meters, 2)} m</b></div>
+    <div class="pi-row big"><span>Temps d’impression</span><b>≈ ${fmtTime(seconds)}</b></div>
+    <div class="pi-row"><span>Coût du plastique</span><b>${nf(grams / 1000 * price, 2)} €</b></div>
+    ${pieces > 1 ? `<p class="pi-note">${pieces} pièces comptées ensemble.</p>` : ''}
+    ${open ? '<p class="pi-warn">Une pièce n’est pas fermée : les chiffres sont approximatifs.</p>' : ''}
+    <p class="pi-note">Estimation : ton logiciel d’impression (trancheur) donnera les valeurs exactes.</p>`;
+}
+
 // ---------- Menus ----------
 const COMMANDS = {
   new: newProject,
@@ -2390,6 +2669,7 @@ const COMMANDS = {
   save: () => saveProject(false),
   saveas: () => saveProject(true),
   export: exportSTL,
+  importstl: importSTL,
   undo: () => undo(),
   redo: () => redo(),
 };
@@ -2448,7 +2728,8 @@ addEventListener('keydown', (e) => {
   if (e.ctrlKey && k === 'c') return e.preventDefault(), copySelection();
   if (e.ctrlKey && k === 'v') return e.preventDefault(), startPaste(clip);
   if (e.ctrlKey) return;
-  if (!thDlg.hidden) { if (k === 'escape') thDlg.hidden = true; return; }
+  const dlg = document.querySelector('.dlg:not([hidden])');
+  if (dlg) { if (k === 'escape') dlg.hidden = true; return; }
   const typing = (tool === 'pencil' && chain !== null) || (tool === 'push' && push) || (tool === 'move' && move) || (tool === 'rotate' && rot?.ref) || (tool === 'compass' && comp);
   if (typing && /^[0-9]$/.test(e.key)) { typed += e.key; return lastMouse && onMove(lastMouse); }
   if (typing && (e.key === ',' || e.key === '.') && !/[,.]/.test(typed)) { typed += ','; return lastMouse && onMove(lastMouse); }
