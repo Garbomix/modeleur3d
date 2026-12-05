@@ -817,7 +817,7 @@ function showMarkers(pts) {
 }
 const AXIS_COLORS = { x: 0xd94040, y: 0x2fa84f, z: 0x3a6fd9, par: 0xc026d3 };
 const AXIS_INFO = { x: ['Axe rouge', '#d94040'], y: ['Vertical', '#2fa84f'], z: ['Axe bleu', '#3a6fd9'], par: ['Parallèle', '#c026d3'] };
-const SNAP_INFO = { vertex: ['Extrémité', '#2fa84f'], mid: ['Milieu', '#14b8c4'], align: ['Aligné avec un point', '#9b51e0'], center: ['Centre de la face', '#3a6fd9'], edge: ["Sur l'arête", '#d94040'], face: ['Sur la face', '#3a6fd9'] };
+const SNAP_INFO = { vertex: ['Extrémité', '#2fa84f'], mid: ['Milieu', '#14b8c4'], align: ['Aligné avec un point', '#9b51e0'], center: ['Centre de la face', '#3a6fd9'], circle: ['Centre du rond', '#3a6fd9'], edge: ["Sur l'arête", '#d94040'], face: ['Sur la face', '#3a6fd9'] };
 
 // ---------- Aimantation du curseur ----------
 const ray = new THREE.Raycaster();
@@ -1080,10 +1080,13 @@ function setTool(t) {
 function label(at, text) {
   const meas = $('#measure');
   meas.hidden = !at;
-  if (!at) return;
-  const [x, y] = toScreen(at);
-  Object.assign(meas.style, { left: x + 'px', top: y + 'px' });
-  meas.textContent = typed ? `${typed}${tool === 'rotate' || comp?.stage === 2 ? '°' : ' ' + unit} ⏎` : text;
+  if (at) {
+    const [x, y] = toScreen(at);
+    Object.assign(meas.style, { left: x + 'px', top: y + 'px' });
+    meas.textContent = typed ? `${typed}${tool === 'rotate' || comp?.stage === 2 ? '°' : ' ' + unit} ⏎` : text;
+  }
+  const v = at && (typed || !threadPick) ? meas.textContent : ''; // la case « Mesures », en bas à droite
+  if ($('#vcb').textContent !== v) $('#vcb').textContent = v;
 }
 
 function onMove(ev) {
@@ -1695,7 +1698,15 @@ function pasteMove(ev) {
 }
 function pasteClick() {
   if (!paste.at) return;
-  const { clip: c, anchor, at, q } = paste, off = model.v.length;
+  const { clip: c, anchor, at, q } = paste;
+  insertClip(c, anchor, at, q);
+  cancelPaste();
+  rebuild();
+  commit();
+}
+// Ajoute une pièce toute faite au modèle : anchor (dans la pièce) va en at, tournée de q
+function insertClip(c, anchor, at, q) {
+  const off = model.v.length;
   model.vg = model.v.map((_, i) => model.vg?.[i] ?? 0);
   const renum = new Map(); // chaque objet collé devient un nouvel objet
   let next = Math.max(0, ...model.vg) + 1;
@@ -1704,9 +1715,6 @@ function pasteClick() {
   model.e.push(...c.e.map(([a, b]) => [a + off, b + off]));
   model.f.push(...c.f.map((l) => l.map((x) => x + off)));
   model.h.push(...c.h.map((hs) => hs.map((hl) => hl.map((x) => x + off))));
-  cancelPaste();
-  rebuild();
-  commit();
 }
 function cancelPaste() {
   if (!paste) return;
@@ -1897,11 +1905,10 @@ function findCylinder(fid, { key, users, normals }) {
   const outer = insideSolid(axisPt((t0 + t1) / 2), u, -1); // l'axe est dans la matière : c'est une tige
   return { faces: group, d, u, r, t0, t1, bottom, top, base: axisPt(t0), outer };
 }
-// Taille de filetage la plus proche du diamètre du rond
-function sizeFor(o, cyl) {
-  const D = cyl.r * 20; // en mm
-  if (o.size) return o;
-  if (o.custom) return { ...o, d: D, label: `Ø ${String(+D.toFixed(2)).replace('.', ',')} × ${String(o.p).replace('.', ',')}` };
+// Taille de filetage la plus proche du diamètre d'un rond déjà dessiné
+function fitSize(o, cyl) {
+  const D = cyl.r * 20, nf = (x) => String(+x.toFixed(2)).replace('.', ','); // en mm
+  if (o.custom) return { ...o, d: D, label: `Ø ${nf(D)} × ${nf(o.p)}` };
   const s = o.sizes.reduce((a, b) => (Math.abs(b.d - D) < Math.abs(a.d - D) ? b : a));
   return { ...o, d: s.d, p: s.p, label: s.label };
 }
@@ -1935,20 +1942,17 @@ function threadCylinder(cyl, o) {
   compact();
 }
 
-let threadPick = null; // options du filetage à poser dans un rond
+let threadPick = null; // filetage à placer : options de la fenêtre + endroit visé (target)
+const THREAD_HINTS = {
+  hole: 'Vise l’endroit du trou sur une face : il s’accroche aux coins (vert), aux milieux (turquoise) et aux centres (bleu) · Clic : percer le trou fileté · Sur un trou rond déjà fait (son côté ou son centre) : il est fileté à sa taille · Échap : annuler',
+  rod: 'Vise l’endroit sur une face, ou le sol : il s’accroche aux coins (vert), aux milieux (turquoise) et aux centres (bleu) · Clic : la tige filetée sort de la face (ou se pose sur le sol) · Sur une tige ronde déjà faite (son côté ou son centre) : elle est filetée à sa taille · Échap : annuler',
+};
 function startThreadPick(o) {
   stopChain(); cancelPush(); cancelMove(); cancelRotate(); cancelCompass(); cancelMeasure(); cancelErase(); cancelPaste();
   clearSelection();
-  threadPick = o;
-  $('#hint').textContent = 'Clic sur le côté d’un rond (tige ou trou) pour le fileter, ou sur une face plate pour y mettre une tige filetée ou un trou taraudé · Échap : annuler';
+  threadPick = { ...o, target: null };
+  $('#hint').textContent = THREAD_HINTS[o.mode];
   if (lastMouse) onMove(lastMouse);
-}
-// Sur une face plate : taille choisie (ou celle par défaut du type), en mm
-function flatSize(o) {
-  if (o.size) return o;
-  if (o.custom) return { ...o, d: o.dIn, label: `Ø ${String(o.dIn).replace('.', ',')} × ${String(o.p).replace('.', ',')}` };
-  const s = o.sizes[o.def ?? Math.min(2, o.sizes.length - 1)];
-  return { ...o, d: s.d, p: s.p, label: s.label };
 }
 const threadRing = fatLines(0x4f8cff);
 function setRing(c, n, r) {
@@ -1959,13 +1963,34 @@ function setRing(c, n, r) {
   threadRing.geometry.setPositions(pts.slice(1).flatMap((p, k) => [...pts[k].toArray(), ...p.toArray()]));
   threadRing.visible = true;
 }
-// Tige filetée qui sort d'une face plate, ou trou taraudé percé dedans
+// Point de la face visée où s'accrocher : coins, milieux des côtés, centre de la face, centres des ronds (trous ou tiges)
+function threadSnap(mx, my, fid) {
+  const { users, key } = adjacency(), pts = [];
+  const centre = (loop) => loop.reduce((s, i) => s.add(P(i)), new V3()).divideScalar(loop.length);
+  const roundAt = (loop) => { // rond déjà épaissi le long de ce contour (côté d'une tige ou paroi d'un trou)
+    for (let k = 0; k < loop.length; k++) {
+      const j = users.get(key(loop[k], loop[(k + 1) % loop.length]))?.find((x) => x !== fid);
+      const c = j !== undefined && cylinderAt(j);
+      if (c) return c;
+    }
+    return null;
+  };
+  [model.f[fid], ...(model.h[fid] ?? [])].forEach((l, k) => {
+    const round = l.length > 12; // un rond : seulement son centre
+    if (!round) l.forEach((v, i) => pts.push({ p: P(v), type: 'vertex' }, { p: P(v).lerp(P(l[(i + 1) % l.length]), 0.5), type: 'mid' }));
+    if (round || k === 0) pts.push({ p: centre(l), type: round ? 'circle' : 'center', cyl: round ? roundAt(l) : null });
+  });
+  let best = null, tol = 14;
+  pts.forEach((c) => { const [x, y, z] = toScreen(c.p); const d = Math.hypot(x - mx, y - my); if (z < 1 && d < tol) { tol = d; best = c; } });
+  return best;
+}
+// Tige filetée qui sort d'une face plate, ou trou fileté percé dedans
 function threadOnFlat(fid, at, o) {
-  const s = flatSize(o), r = s.d / 20, before = JSON.stringify(model);
+  const r = o.d / 20, before = JSON.stringify(model), hole = o.mode === 'hole';
   let n = planeOf(model.f[fid]).n.clone();
   if (insideSolid(at.clone().addScaledVector(n, 1e-3), n, -1)) n.negate(); // vers l'extérieur de la pièce
   let len = o.len / 10;
-  if (o.flat === 'hole') { // épaisseur de la pièce à cet endroit : le trou traverse s'il est plus profond
+  if (hole) { // épaisseur de la pièce à cet endroit : le trou traverse s'il est plus profond
     _vr.set(at.clone().addScaledVector(n, -1e-3), n.clone().negate());
     _vr.far = Infinity;
     const h = _vr.intersectObjects(drawing.children.filter((x) => x.isMesh))[0];
@@ -1976,53 +2001,62 @@ function threadOnFlat(fid, at, o) {
   ids.forEach((v, k) => addEdge(v, ids[(k + 1) % N]));
   const disc = model.f.findIndex((l) => l.length === N && l.every((v) => ids.includes(v)));
   const fail = (msg) => { model = normalize(JSON.parse(before)); toast(msg); return false; };
-  if (disc < 0) return fail('Pas assez de place sur cette face pour ce diamètre');
-  model = extruded(model, disc, n, o.flat === 'hole' ? -len : len);
+  if (disc < 0) return fail('Pas assez de place ici pour ce diamètre : vise plus loin du bord');
+  model = extruded(model, disc, n, hole ? -len : len);
   const dist = (v) => { const q = P(v).sub(at); return q.sub(n.clone().multiplyScalar(q.dot(n))).length(); };
   const side = model.f.findIndex((l) => l.length === 4 && l.every((v) => Math.abs(dist(v) - r) < 1e-3));
   const cyl = side >= 0 && cylinderAt(side);
   if (!cyl) return fail('Le filetage n’a pas pu être posé ici');
-  threadCylinder(cyl, s);
-  return s.label;
+  threadCylinder(cyl, o);
+  return true;
 }
 
 function threadPickMove(ev) {
-  pointer(ev);
+  const [mx, my] = pointer(ev), T = threadPick, hole = T.mode === 'hole', mmStr = (x) => String(+x.toFixed(2)).replace('.', ',');
   const f = faceUnder();
-  const cyl = f && cylinderAt(f.fid);
-  setHot(cyl ? [...cyl.faces] : []);
-  canvas.style.cursor = f ? 'pointer' : 'default';
-  threadPick.cyl = cyl;
-  threadPick.flatAt = !cyl && f ? { fid: f.fid, p: f.point.clone() } : null;
+  T.target = null;
   threadRing.visible = false;
-  if (!f) return label(null);
-  if (!cyl) { // face plate : on montre où ira le rond
-    const s = flatSize(threadPick), mmStr = String(threadPick.len).replace('.', ',');
-    setRing(f.point, planeOf(model.f[f.fid]).n, s.d / 20);
-    return label(f.point, threadPick.flat === 'hole' ? `Clic : trou taraudé ${s.label}, profondeur ${mmStr} mm` : `Clic : tige filetée ${s.label} de ${mmStr} mm`);
+  setHot([]);
+  canvas.style.cursor = 'crosshair';
+  if (!f) {
+    showCursor(null);
+    const hit = !hole && ray.ray.intersectPlane(new THREE.Plane(new V3(0, 1, 0), 0), new V3());
+    if (!hit) return label(null);
+    T.target = { kind: 'ground', p: hit }; // tige posée seule sur le sol
+    setRing(hit, new V3(0, 1, 0), T.d / 20);
+    return label(hit, `Clic : tige filetée ${T.label} de ${mmStr(T.len)} mm, posée sur le sol`);
   }
-  const o = sizeFor(threadPick, cyl), D = String(+(cyl.r * 20).toFixed(2)).replace('.', ',');
-  label(f.point, cyl.outer ? `Tige Ø ${D} mm → filetage ${o.label}` : `Trou Ø ${D} mm → taraudage ${o.label}`);
+  let cyl = cylinderAt(f.fid), snap = null;
+  if (!cyl) { snap = threadSnap(mx, my, f.fid); cyl = snap?.cyl ?? null; }
+  showCursor(snap ?? { p: f.point, type: 'face' });
+  if (cyl) { // un rond déjà dessiné : on le filète à sa taille
+    setHot([...cyl.faces]);
+    const at = snap?.p ?? f.point, D = mmStr(cyl.r * 20);
+    if (cyl.outer === hole) return label(at, hole ? 'Ce rond est une tige : choisis « Tige filetée » pour la fileter' : 'Ce rond est un trou : choisis « Trou fileté » pour le fileter');
+    const o = fitSize(T, cyl);
+    if (o.p >= cyl.r * 20) return label(at, 'Ce rond est trop petit pour ce filetage');
+    T.target = { kind: 'round', cyl, o };
+    return label(at, hole ? `Clic : fileter ce trou de Ø ${D} mm → ${o.label}` : `Clic : fileter cette tige de Ø ${D} mm → ${o.label}`);
+  }
+  const p = snap ? snap.p : f.point.clone();
+  T.target = { kind: 'flat', fid: f.fid, p };
+  setRing(p, planeOf(model.f[f.fid]).n, T.d / 20);
+  label(p, hole ? `Clic : trou fileté ${T.label}, ${mmStr(T.len)} mm de profondeur` : `Clic : tige filetée ${T.label} de ${mmStr(T.len)} mm`);
 }
 function threadPickClick() {
-  const cyl = threadPick.cyl;
-  if (!cyl && threadPick.flatAt) {
-    const { fid, p } = threadPick.flatAt, o = threadPick;
-    const done = threadOnFlat(fid, p, o);
-    cancelThreadPick();
-    rebuild();
-    if (!done) return;
-    commit();
-    return toast(`${o.flat === 'hole' ? 'Trou taraudé' : 'Tige filetée'} ${done} créé${o.flat === 'hole' ? '' : 'e'}`);
-  }
-  if (!cyl) return toast('Clique sur une face ou sur le côté d’un rond');
-  const o = sizeFor(threadPick, cyl);
-  if (o.p >= cyl.r * 20) return toast('Le pas est trop grand pour ce rond');
-  threadCylinder(cyl, o);
+  const T = threadPick, t = T.target, hole = T.mode === 'hole';
+  if (!t) return toast(hole ? 'Vise une face de ta pièce pour y percer le trou' : 'Vise une face de ta pièce, ou le sol');
+  let what = `${hole ? 'Trou fileté' : 'Tige filetée'} ${T.label} créé${hole ? '' : 'e'}`;
+  if (t.kind === 'round') {
+    threadCylinder(t.cyl, t.o);
+    what = `${hole ? 'Trou fileté' : 'Tige filetée'} ${t.o.label}`;
+  } else if (t.kind === 'flat') {
+    if (!threadOnFlat(t.fid, t.p, T)) { cancelThreadPick(); return rebuild(); }
+  } else insertClip(threadModel({ ...T, kind: 'rod' }), new V3(), t.p, new THREE.Quaternion());
   cancelThreadPick();
   rebuild();
   commit();
-  toast(`${cyl.outer ? 'Filetage' : 'Taraudage'} ${o.label} créé`);
+  toast(what);
 }
 function cancelThreadPick() {
   if (!threadPick) return;
@@ -2031,48 +2065,38 @@ function cancelThreadPick() {
   setHot([]);
   label(null);
   canvas.style.cursor = '';
+  $('#cursor').hidden = true;
   $('#hint').textContent = HINTS[tool];
 }
 
 const thDlg = $('#thread-dlg');
+const thMode = () => thDlg.querySelector('input[name=th-mode]:checked').value;
 function threadOptions() {
-  const type = THREADS[$('#th-type').value], custom = $('#th-type').value === 'custom';
-  const on = $('#th-where').value === 'on';
-  const size = $('#th-size').value === 'auto' ? null : type.sizes[+$('#th-size').value];
-  if (on) return { prof: custom ? $('#th-prof').value : type.prof, p: parseFloat($('#th-p').value), dIn: parseFloat($('#th-d').value), custom, size: !!size, sizes: type.sizes, def: type.def, flat: $('#th-flat').value, len: parseFloat($('#th-len').value) || 10, gap: Math.max(0, parseFloat($('#th-gap').value) || 0), left: $('#th-left').value === '1', ...(size ? { d: size.d, p: size.p, label: size.label } : {}) };
+  const key = $('#th-type').value, type = THREADS[key], custom = key === 'custom';
+  const size = custom ? null : type.sizes[+$('#th-size').value];
+  const d = custom ? parseFloat($('#th-d').value) : size.d, p = custom ? parseFloat($('#th-p').value) : size.p;
+  const nf = (x) => String(+(+x).toFixed(2)).replace('.', ',');
   return {
-    d: custom ? parseFloat($('#th-d').value) : size.d,
-    p: custom ? parseFloat($('#th-p').value) : size.p,
+    mode: thMode(), custom, sizes: type.sizes, d, p,
     prof: custom ? $('#th-prof').value : type.prof,
-    kind: $('#th-kind').value,
+    label: custom ? `Ø ${nf(d)} × ${nf(p)}` : size.label,
     len: parseFloat($('#th-len').value),
     gap: Math.max(0, parseFloat($('#th-gap').value) || 0),
     left: $('#th-left').value === '1',
-    label: custom ? `Ø ${$('#th-d').value} × ${$('#th-p').value}` : size.label,
   };
 }
 function refreshThread(resetSize) {
   const key = $('#th-type').value, type = THREADS[key];
-  const on = $('#th-where').value === 'on';
-  if (resetSize || on !== ($('#th-size').options[0]?.value === 'auto')) $('#th-size').innerHTML = (on ? '<option value="auto" selected>Automatique (selon le diamètre du rond)</option>' : '') + type.sizes.map((s, i) => `<option value="${i}"${!on && i === (type.def ?? Math.min(2, type.sizes.length - 1)) ? ' selected' : ''}>${s.label}</option>`).join('');
+  if (resetSize) $('#th-size').innerHTML = type.sizes.map((s, i) => `<option value="${i}"${i === (type.def ?? Math.min(2, type.sizes.length - 1)) ? ' selected' : ''}>${s.label}</option>`).join('');
   $('#th-size-row').hidden = key === 'custom';
   $('#th-custom').hidden = key !== 'custom';
-  $('#th-kind-row').hidden = on;
-  $('#th-flat-row').hidden = !on;
-  $('#th-len-row').hidden = !on && $('#th-kind').value === 'nut';
-  $('#th-len-label').textContent = on ? 'Longueur de la tige ou profondeur du trou (mm), sur une face plate' : 'Longueur (mm)';
-  $('#th-ok').textContent = on ? 'Choisir l’endroit' : 'Créer';
-  if (on) {
-    $('#th-ok').disabled = false;
-    $('#th-info').textContent = 'Ensuite, clique sur le côté d’un rond épaissi (tige : filetage extérieur, trou : taraudage), ou sur n’importe quelle face plate : la tige en sort, ou le trou y est percé là où tu cliques. Taille « automatique » : celle du rond, ou la taille courante du type sur une face plate.';
-    return;
-  }
-  const o = threadOptions(), f = (x) => String(+x.toFixed(2)).replace('.', ',');
-  const ok = o.d > 0 && o.p > 0 && o.p < o.d && (o.kind === 'nut' || o.len > 0);
+  const o = threadOptions(), hole = o.mode === 'hole', f = (x) => String(+x.toFixed(2)).replace('.', ',');
+  $('#th-len-label').textContent = hole ? 'Profondeur du trou (mm)' : 'Longueur de la tige (mm)';
+  const ok = o.d > 0 && o.p > 0 && o.p < o.d && o.len > 0;
   $('#th-ok').disabled = !ok;
-  $('#th-info').textContent = ok
-    ? `Ø ${f(o.d)} mm · pas ${f(o.p)} mm · profondeur du filet ${f(PROFILES[o.prof].h * o.p)} mm` + (o.kind === 'nut' ? ` · écrou de ${f(hexSize(o.d))} mm (clé)` : ` · ${f(o.len / o.p)} tours`)
-    : 'Vérifie le diamètre, le pas et la longueur';
+  $('#th-info').textContent = !ok ? 'Vérifie le diamètre, le pas et la longueur'
+    : hole ? `Trou de Ø ${f(o.d)} mm, pas de ${f(o.p)} mm. S’il est plus profond que la pièce, il la traverse. Ensuite, clique sur la face où le percer.`
+    : `Tige de Ø ${f(o.d)} mm, pas de ${f(o.p)} mm (${f(o.len / o.p)} tours). Ensuite, clique sur une face pour qu’elle en sorte, ou sur le sol pour la poser seule.`;
 }
 $('#th-type').innerHTML = Object.entries(THREADS).map(([k, t]) => `<option value="${k}">${t.name}</option>`).join('');
 $('#th-prof').innerHTML = Object.entries(PROFILES).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join('');
@@ -2082,11 +2106,8 @@ $('#thread-btn').onclick = () => { closeMenus(); refreshThread(!$('#th-size').op
 $('#th-cancel').onclick = () => (thDlg.hidden = true);
 thDlg.querySelector('form').onsubmit = (ev) => {
   ev.preventDefault();
-  const o = threadOptions();
   thDlg.hidden = true;
-  if ($('#th-where').value === 'on') return startThreadPick(o);
-  const what = { rod: 'la tige filetée', bolt: 'la vis', nut: 'l’écrou' }[o.kind];
-  startPaste(threadModel(o), true, `Clic pour poser ${what} ${o.label} (sur une face, elle se met droite dessus) · Échap : annuler`);
+  startThreadPick(threadOptions());
 };
 
 // ---------- Objets (vis, écrous… : une seule pièce qu'on choisit d'un clic) ----------
@@ -2416,8 +2437,74 @@ function frameTick() {
   const u = step <= 0, r = step >= history.length - 1;
   if ($('#undo-btn').disabled !== u) $('#undo-btn').disabled = u;
   if ($('#redo-btn').disabled !== r) $('#redo-btn').disabled = r;
-  if (!infoEl.hidden && statsEdit !== editCount && performance.now() - statsAt > 300) updateStats();
+  if (statsShown() && statsEdit !== editCount && performance.now() - statsAt > 300) updateStats();
+  drawGizmo();
 }
+
+// ---------- Boussole des vues (en haut à droite, comme Blender) ----------
+// Clic sur une boule : on regarde depuis ce côté · Glisser : tourner la vue
+const GZ = [
+  { d: new V3(1, 0, 0), c: '#e05353', t: 'X', name: 'Vue de droite' },
+  { d: new V3(-1, 0, 0), c: '#e05353', name: 'Vue de gauche' },
+  { d: new V3(0, 1, 0), c: '#55b96b', t: 'Y', name: 'Vue de dessus', view: new V3(0, 1, 0.0015) },
+  { d: new V3(0, -1, 0), c: '#55b96b', name: 'Vue de dessous', view: new V3(0, -1, 0.0015) },
+  { d: new V3(0, 0, 1), c: '#4f86e0', t: 'Z', name: 'Vue de face' },
+  { d: new V3(0, 0, -1), c: '#4f86e0', name: 'Vue de derrière' },
+];
+const gzSvg = $('#gz'), gzName = $('#gz-name'), SVGNS = 'http://www.w3.org/2000/svg';
+const svgEl = (tag, attrs) => { const e = document.createElementNS(SVGNS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+let gzDrag = null, gzQ = null, gzOrder = '';
+GZ.forEach((g) => {
+  g.line = g.t && svgEl('line', { x1: 0, y1: 0, stroke: g.c, 'stroke-width': 2.5, 'stroke-linecap': 'round' });
+  g.ball = svgEl('circle', { r: g.t ? 9 : 7.5, class: 'ball', fill: g.t ? g.c : g.c + '50', stroke: g.c, 'stroke-width': g.t ? 0 : 1.5 });
+  g.text = g.t && svgEl('text', {});
+  if (g.text) g.text.textContent = g.t;
+  g.ball.dataset.k = GZ.indexOf(g);
+  g.ball.addEventListener('mouseenter', () => { gzName.textContent = g.name; gzName.classList.add('on'); });
+  g.ball.addEventListener('mouseleave', () => gzName.classList.remove('on'));
+});
+function drawGizmo() {
+  if (gzQ?.equals(camera.quaternion)) return;
+  gzQ = camera.quaternion.clone();
+  const inv = gzQ.clone().invert(), R = 34;
+  GZ.forEach((g) => { const v = g.d.clone().applyQuaternion(inv); g.x = v.x * R; g.y = -v.y * R; g.z = v.z; });
+  GZ.forEach((g) => {
+    g.ball.setAttribute('cx', g.x); g.ball.setAttribute('cy', g.y);
+    if (!g.t) return;
+    g.line.setAttribute('x2', g.x * 0.75); g.line.setAttribute('y2', g.y * 0.75);
+    g.text.setAttribute('x', g.x); g.text.setAttribute('y', g.y);
+  });
+  const sorted = [...GZ].sort((a, b) => a.z - b.z), order = sorted.map((g) => GZ.indexOf(g)).join();
+  if (order === gzOrder) return; // les plus proches dessinés par-dessus, seulement quand l'ordre change
+  gzOrder = order;
+  gzSvg.replaceChildren(...sorted.flatMap((g) => (g.t ? [g.line, g.ball, g.text] : [g.ball])));
+}
+gzSvg.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  e.stopPropagation();
+  gzDrag = { x: e.clientX, y: e.clientY, moved: false, ball: e.target.dataset?.k };
+});
+gzSvg.addEventListener('pointermove', (e) => {
+  if (!gzDrag) return;
+  const dx = e.clientX - gzDrag.x, dy = e.clientY - gzDrag.y;
+  if (!gzDrag.moved && Math.hypot(dx, dy) < 4) return;
+  if (!gzDrag.moved) { gzDrag.moved = true; gzSvg.setPointerCapture(e.pointerId); gzSvg.classList.add('drag'); gzName.classList.remove('on'); }
+  gzDrag.x = e.clientX; gzDrag.y = e.clientY;
+  camTween = null;
+  const off = camera.position.clone().sub(orbit.target), sp = new THREE.Spherical().setFromVector3(off);
+  sp.theta -= dx * 0.012;
+  sp.phi = THREE.MathUtils.clamp(sp.phi - dy * 0.012, 0.001, Math.PI - 0.001);
+  camera.position.copy(orbit.target).add(new V3().setFromSpherical(sp));
+  camera.lookAt(orbit.target);
+  queueMove();
+});
+gzSvg.addEventListener('pointerup', (e) => {
+  gzSvg.classList.remove('drag');
+  if (gzSvg.hasPointerCapture(e.pointerId)) gzSvg.releasePointerCapture(e.pointerId);
+  if (gzDrag && !gzDrag.moved && gzDrag.ball !== undefined) { const g = GZ[+gzDrag.ball]; viewTo(g.view ?? g.d); }
+  gzDrag = null;
+});
+$('#gizmo').addEventListener('wheel', (e) => e.stopPropagation());
 
 // ---------- Symétrie (pièce retournée en miroir sur place) ----------
 function mirrorSelection(axis) {
@@ -2566,7 +2653,8 @@ shapeDlg.querySelector('form').onsubmit = (ev) => {
 };
 
 // ---------- Infos impression 3D (panneau à droite) ----------
-const infoEl = $('#infopanel');
+const infoEl = $('#pi-sec'), trayEl = $('#tray');
+const statsShown = () => !trayEl.hidden && infoEl.open;
 let statsEdit = -1, statsAt = 0;
 const MATERIALS = { pla: ['PLA', 1.24], petg: ['PETG', 1.27], abs: ['ABS', 1.04], tpu: ['TPU (souple)', 1.21] };
 const SPEEDS = { fine: ['Fine (lente)', 3], normal: ['Normale', 6], fast: ['Rapide', 12] }; // mm³ de plastique par seconde
@@ -2581,8 +2669,21 @@ infoEl.querySelectorAll('select, input').forEach((el) => (el.oninput = el.onchan
   try { localStorage.setItem('impression', JSON.stringify(Object.fromEntries(['pi-mat', 'pi-fill', 'pi-speed', 'pi-price'].map((id) => [id, $('#' + id).value])))); } catch {}
   updateStats();
 }));
-$('#info-btn').onclick = () => { infoEl.hidden = !infoEl.hidden; $('#info-btn').classList.toggle('active', !infoEl.hidden); if (!infoEl.hidden) updateStats(); };
-$('#pi-close').onclick = () => { infoEl.hidden = true; $('#info-btn').classList.remove('active'); };
+function setTray(show) {
+  trayEl.hidden = !show;
+  $('#tray-btn').classList.toggle('active', show);
+  try { localStorage.setItem('panneau', show ? '1' : '0'); } catch {}
+  if (statsShown()) updateStats();
+}
+$('#tray-btn').onclick = () => setTray(trayEl.hidden);
+infoEl.addEventListener('toggle', () => {
+  try { localStorage.setItem('panneau-impression', infoEl.open ? '1' : '0'); } catch {}
+  if (statsShown()) updateStats();
+});
+try {
+  if (localStorage.getItem('panneau') === '0') setTray(false);
+  if (localStorage.getItem('panneau-impression') === '1') infoEl.open = true;
+} catch {}
 
 // Volume : chaque face compte pour (point de la face · vecteur surface) / 3, une fois toutes les faces d'une pièce
 // tournées dans le même sens (sinon le calcul ne tombe pas juste)
@@ -2681,6 +2782,17 @@ menus.forEach((m) => {
 });
 document.querySelectorAll('[data-cmd]').forEach((b) => (b.onclick = () => { closeMenus(); COMMANDS[b.dataset.cmd](); }));
 addEventListener('click', (e) => { if (!e.target.closest('.dropdown label, .dropdown input')) closeMenus(); });
+
+// ---------- Mode d'emploi (panneau de droite) : l'outil en cours et ses étapes ----------
+const TOOL_NAMES = { select: 'Sélection', pencil: 'Crayon', push: 'Épaissir', move: 'Déplacer', rotate: 'Pivoter', compass: 'Compas', measure: 'Mètre', eraser: 'Gomme' };
+function updateInstructor() {
+  const icon = threadPick ? $('#thread-btn svg') : paste ? null : document.querySelector(`#tools [data-tool="${tool}"] svg`);
+  $('#ins-icon').replaceChildren(...(icon ? [icon.cloneNode(true)] : []));
+  $('#ins-title').textContent = threadPick ? (threadPick.mode === 'hole' ? 'Trou fileté' : 'Tige filetée') : paste ? 'Poser la pièce' : TOOL_NAMES[tool];
+  $('#ins-steps').replaceChildren(...$('#hint').textContent.split(' · ').map((t) => Object.assign(document.createElement('li'), { textContent: t })));
+}
+new MutationObserver(updateInstructor).observe($('#hint'), { childList: true, characterData: true, subtree: true });
+updateInstructor();
 
 // ---------- Paramètres ----------
 function setUnit(u) {
