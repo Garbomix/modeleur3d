@@ -1,7 +1,7 @@
 {
   "name": "modeleur3d",
   "productName": "Modeleur 3D",
-  "version": "2.13.0",
+  "version": "2.13.1",
   "description": "Logiciel de modélisation 3D",
   "main": "main.js",
   "scripts": {
@@ -47,7 +47,7 @@
     "nsis": {
       "oneClick": false,
       "perMachine": true,
-      "allowToChangeInstallationDirectory": true,
+      "allowToChangeInstallationDirectory": false,
       "artifactName": "${name}-Setup-${version}.${ext}",
       "installerIcon": "icon.ico",
       "uninstallerIcon": "icon.ico",
