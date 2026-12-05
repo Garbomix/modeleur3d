@@ -49,6 +49,12 @@ ipcMain.handle('open-file', async (e) => {
   });
   return canceled ? null : { path: filePaths[0], data: fs.readFileSync(filePaths[0], 'utf8') };
 });
+ipcMain.handle('open-stl', async (e) => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), {
+    filters: [{ name: 'Fichier STL', extensions: ['stl'] }], properties: ['openFile'],
+  });
+  return canceled ? null : { path: filePaths[0], data: fs.readFileSync(filePaths[0]) };
+});
 ipcMain.on('new-window', () => createWindow());
 
 // Un seul logiciel ouvert : un double-clic sur un autre projet l'ouvre dans une nouvelle fenêtre
