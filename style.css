@@ -61,3 +61,23 @@ body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto auto 1f
 .dlg-buttons button { font: inherit; padding: 6px 14px; border-radius: 5px; border: 1px solid #c4c4c4; background: #f4f4f4; cursor: pointer; }
 .dlg-buttons button[type=submit] { background: #2f6fde; border-color: #2f6fde; color: #fff; }
 .dlg-buttons button:disabled { opacity: .5; cursor: default; }
+
+/* Vues rapides, annuler, panneau impression */
+#toolbar .grow { flex: 1; }
+#toolbar button.txt { width: auto; padding: 0 9px; font: inherit; font-size: 12px; color: #2a2a2a; }
+#toolbar button:disabled { opacity: .35; cursor: default; background: none; border-color: transparent; }
+#ctxmenu button.neutral { color: #1a1a1a; }
+#ctxmenu button.neutral:hover { background: #e5ecf8; }
+#ctxmenu hr { margin: 4px 0; border: 0; border-top: 1px solid #e2e2e2; }
+#infopanel { position: absolute; z-index: 20; top: 10px; right: 10px; width: 250px; max-height: calc(100% - 20px); overflow: auto; padding: 10px 12px; background: #fffffff2; border: 1px solid #cfcfcf; border-radius: 8px; box-shadow: 0 6px 20px #0004; font-size: 12.5px; }
+#infopanel[hidden] { display: none; }
+.pi-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 14px; }
+.pi-head button { border: 0; background: none; font-size: 18px; line-height: 1; cursor: pointer; color: #666; }
+#infopanel label { display: flex; flex-direction: column; gap: 3px; margin-bottom: 7px; color: #444; }
+#infopanel select, #infopanel input { font: inherit; padding: 4px 5px; border: 1px solid #c4c4c4; border-radius: 5px; background: #fff; }
+#pi-result { margin-top: 8px; padding-top: 8px; border-top: 1px solid #e2e2e2; }
+.pi-row { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; color: #444; }
+.pi-row b { color: #1a1a1a; text-align: right; }
+.pi-row.big b { font-size: 14px; color: #2f6fde; }
+.pi-note, .pi-empty { margin: 6px 0 0; color: #777; font-size: 11.5px; }
+.pi-warn { margin: 6px 0 0; color: #c62828; font-size: 11.5px; }
