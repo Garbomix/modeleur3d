@@ -1,5 +1,5 @@
 * { box-sizing: border-box; }
-body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto auto 1fr auto; background: #2a2c33; color: #1a1a1a;
+body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); background: #2a2c33; color: #1a1a1a;
   font: 13px system-ui, "Segoe UI", sans-serif; overflow: hidden; user-select: none; }
 
 /* Barre de menus (Fichier, Édition, Paramètres) */
@@ -20,17 +20,60 @@ body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto auto 1f
 #update button { background: #2ea043; color: #fff; border: 0; border-radius: 4px; padding: 3px 10px; font: inherit; cursor: pointer; }
 #update[hidden] { display: none; }
 
-/* Barre d'icônes */
-#toolbar { display: flex; gap: 2px; padding: 3px 6px; background: #f0f0f0; border-bottom: 1px solid #cfcfcf; }
-#toolbar button { width: 36px; height: 34px; display: grid; place-items: center; padding: 0; background: none; border: 1px solid transparent; border-radius: 4px; cursor: pointer; }
+/* Barre du haut : fichier, annuler, formes… (icône + nom, comme SketchUp) */
+#toolbar { display: flex; align-items: stretch; gap: 1px; padding: 3px 6px; background: linear-gradient(#fafafa, #ececec); border-bottom: 1px solid #cfcfcf; }
+#toolbar button { min-width: 54px; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 3px 6px 2px; background: none; border: 1px solid transparent; border-radius: 5px; font: inherit; font-size: 11px; color: #333; cursor: pointer; }
 #toolbar button:hover { background: #e5ecf8; border-color: #a9c0e8; }
 #toolbar button.active { background: #cfdcf3; border-color: #4f78c8; }
 #toolbar svg { width: 24px; height: 24px; }
+#toolbar .sep { width: 1px; margin: 5px 6px; background: #cfcfcf; }
+#toolbar .grow { flex: 1; }
+#toolbar button:disabled { opacity: .35; cursor: default; background: none; border-color: transparent; }
+
+/* Zone de travail : outils à gauche, vue au milieu, panneau à droite */
+#work { display: flex; min-height: 0; }
+#tools { flex: none; width: 64px; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 4px; overflow-y: auto; background: #f0f0f0; border-right: 1px solid #cfcfcf; }
+#tools button { width: 56px; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 5px 0 3px; background: none; border: 1px solid transparent; border-radius: 6px; font: inherit; font-size: 10.5px; color: #333; cursor: pointer; }
+#tools button:hover { background: #e5ecf8; border-color: #a9c0e8; }
+#tools button.active { background: #cfdcf3; border-color: #4f78c8; color: #1d3f86; font-weight: 600; }
+#tools svg { width: 26px; height: 26px; }
+#tools .sep { width: 40px; height: 1px; margin: 4px 0; background: #cfcfcf; flex: none; }
+
+/* Panneau de droite (comme le « plateau » de SketchUp) */
+#tray { flex: none; width: 270px; overflow-y: auto; background: #f0f0f0; border-left: 1px solid #cfcfcf; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+#tray[hidden] { display: none; }
+.panel { background: #fff; border: 1px solid #d8d8d8; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; }
+.panel h4, .panel summary { margin: 0 0 8px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: #6a6a6a; }
+.panel summary { margin: 0; cursor: pointer; list-style: none; display: flex; align-items: baseline; gap: 6px; }
+.panel summary::before { content: "▸"; color: #888; transition: transform .15s; }
+.panel[open] summary::before { transform: rotate(90deg); }
+.panel[open] summary { margin-bottom: 10px; }
+.panel summary small { text-transform: none; letter-spacing: 0; font-weight: 400; color: #999; }
+#ins-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 14px; }
+#ins-icon svg { width: 30px; height: 30px; display: block; }
+#ins-steps { margin: 0; padding-left: 20px; color: #333; line-height: 1.45; }
+#ins-steps li { margin-bottom: 4px; }
+#ins-steps li::marker { color: #4f78c8; font-weight: 600; }
+.ins-nav { margin-top: 10px; padding-top: 8px; border-top: 1px solid #eee; color: #777; font-size: 11.5px; line-height: 1.5; }
+.ins-nav b { display: block; color: #555; }
 
 /* Vue 3D */
-#viewport { position: relative; min-width: 0; overflow: hidden; }
+#viewport { position: relative; flex: 1; min-width: 0; overflow: hidden; }
 #viewport canvas { display: block; }
 #viewport.pencil canvas { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 24 24'%3E%3Cpath d='M3.5 20.5l1.2-4.8L16.2 4.2a1.5 1.5 0 0 1 2.1 0l1.5 1.5a1.5 1.5 0 0 1 0 2.1L8.3 19.3z' fill='none' stroke='%23fff' stroke-width='3' stroke-linejoin='round'/%3E%3Cpath d='M3.5 20.5l1.2-4.8L16.2 4.2a1.5 1.5 0 0 1 2.1 0l1.5 1.5a1.5 1.5 0 0 1 0 2.1L8.3 19.3z' fill='%23f2c94c' stroke='%232a2a2a' stroke-width='1.2' stroke-linejoin='round'/%3E%3Cpath d='M3.5 20.5l1.2-4.8 3.6 3.6z' fill='%23f6dfb3' stroke='%232a2a2a' stroke-width='1.2' stroke-linejoin='round'/%3E%3Cpath d='M14.4 6l3.6 3.6' stroke='%232a2a2a' stroke-width='1.2'/%3E%3Cpath d='M3.5 20.5l.5-2 1.5 1.5z' fill='%232a2a2a'/%3E%3C/svg%3E") 3 22, crosshair; }
+/* Boussole des vues (comme Blender) */
+#gizmo { position: absolute; top: 10px; right: 10px; z-index: 10; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+#gz { display: block; border-radius: 50%; cursor: grab; transition: background .15s; }
+#gz:hover { background: #ffffff1c; }
+#gz.drag { cursor: grabbing; background: #ffffff1c; }
+#gz circle.ball { cursor: pointer; }
+#gz text { font: 700 10px system-ui, sans-serif; text-anchor: middle; dominant-baseline: central; pointer-events: none; fill: #111; }
+.gz-btns { display: flex; gap: 6px; }
+.gz-btns button { width: 30px; height: 30px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: #ffffff26; color: #e8e8e8; cursor: pointer; }
+.gz-btns button:hover { background: #ffffff4d; color: #fff; }
+.gz-btns svg { width: 17px; height: 17px; }
+#gz-name { min-height: 18px; padding: 1px 8px; border-radius: 4px; color: #fff; font-size: 11px; background: #000a; visibility: hidden; }
+#gz-name.on { visibility: visible; }
 #cursor { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border: 2px solid; border-radius: 50%; pointer-events: none; }
 #cursor-label { position: absolute; left: 14px; top: -6px; white-space: nowrap; font-size: 11px; color: #fff; background: #000b; padding: 1px 6px; border-radius: 4px; }
 #measure { position: absolute; transform: translate(-50%, -160%); color: #fff; background: #000c; padding: 2px 8px; border-radius: 4px; pointer-events: none; font-variant-numeric: tabular-nums; }
@@ -41,43 +84,49 @@ body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto auto 1f
 #marks .center { background: #3a6fd9; }
 
 /* Barre d'état */
-#status { display: flex; justify-content: space-between; gap: 16px; padding: 3px 10px; background: #f0f0f0; border-top: 1px solid #cfcfcf; color: #555; font-size: 11px; }
+#status { display: flex; align-items: center; gap: 14px; padding: 3px 4px 3px 10px; background: #f0f0f0; border-top: 1px solid #cfcfcf; color: #555; font-size: 11px; }
+#hint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#version { color: #999; }
+.vcb { display: flex; align-items: center; gap: 6px; color: #555; }
+.vcb output { min-width: 130px; padding: 2px 8px; background: #fff; border: 1px solid #c4c4c4; border-radius: 4px; color: #1a1a1a; font-variant-numeric: tabular-nums; min-height: 20px; }
 #selbox { position: absolute; border: 1px solid #4f8cff; background: #4f8cff22; pointer-events: none; }
 #selbox[hidden], #ctxmenu[hidden] { display: none; }
 #ctxmenu { position: absolute; z-index: 30; min-width: 150px; padding: 4px 0; background: #fff; border: 1px solid #cfcfcf; border-radius: 6px; box-shadow: 0 6px 20px #0004; }
 #ctxmenu button { display: block; width: 100%; padding: 6px 14px; border: 0; background: none; font: inherit; text-align: left; color: #c62828; cursor: default; }
 #ctxmenu button:hover { background: #fdecea; }
 
-/* Fenêtre Filetage */
-#toolbar .sep { width: 1px; margin: 4px 6px; background: #cfcfcf; }
+/* Fenêtres (filetage, formes) */
 .dlg { position: absolute; inset: 0; z-index: 40; display: grid; place-items: center; background: #0006; }
 .dlg[hidden], .dlg [hidden] { display: none; }
-.dlg form { width: 400px; max-width: calc(100% - 32px); max-height: calc(100% - 32px); overflow: auto; padding: 16px 18px; background: #fff; border-radius: 10px; box-shadow: 0 12px 40px #0006; user-select: text; }
+.dlg form { width: 440px; max-width: calc(100% - 32px); max-height: calc(100% - 32px); overflow: auto; padding: 16px 18px; background: #fff; border-radius: 10px; box-shadow: 0 12px 40px #0006; user-select: text; }
 .dlg h3 { margin: 0 0 12px; font-size: 15px; }
 .dlg label { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; color: #444; }
 .dlg select, .dlg input { font: inherit; padding: 5px 6px; border: 1px solid #c4c4c4; border-radius: 5px; background: #fff; }
+.cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.dlg label.card { position: relative; flex-direction: column; align-items: center; gap: 3px; margin: 0; padding: 12px 8px 10px; border: 2px solid #d8d8d8; border-radius: 10px; text-align: center; cursor: pointer; color: #1a1a1a; }
+.dlg label.card:hover { border-color: #a9c0e8; background: #f6f9fe; }
+.dlg label.card:has(input:checked) { border-color: #2f6fde; background: #eaf1fd; }
+.card input { position: absolute; opacity: 0; pointer-events: none; }
+.card svg { width: 54px; height: 54px; }
+.card b { font-size: 14px; }
+.card small { color: #666; font-size: 11.5px; }
+.dlg .help { color: #777; font-size: 11.5px; line-height: 1.4; }
 .dlg #th-info { margin: 4px 0 12px; padding: 8px 10px; background: #f2f5fb; border-radius: 6px; color: #2c3e66; }
 .dlg-buttons { display: flex; justify-content: flex-end; gap: 8px; }
 .dlg-buttons button { font: inherit; padding: 6px 14px; border-radius: 5px; border: 1px solid #c4c4c4; background: #f4f4f4; cursor: pointer; }
 .dlg-buttons button[type=submit] { background: #2f6fde; border-color: #2f6fde; color: #fff; }
 .dlg-buttons button:disabled { opacity: .5; cursor: default; }
 
-/* Vues rapides, annuler, panneau impression */
-#toolbar .grow { flex: 1; }
-#toolbar button.txt { width: auto; padding: 0 9px; font: inherit; font-size: 12px; color: #2a2a2a; }
-#toolbar button:disabled { opacity: .35; cursor: default; background: none; border-color: transparent; }
+/* Menu clic droit, panneau impression */
 #ctxmenu button.neutral { color: #1a1a1a; }
 #ctxmenu button.neutral:hover { background: #e5ecf8; }
 #ctxmenu hr { margin: 4px 0; border: 0; border-top: 1px solid #e2e2e2; }
-#infopanel { position: absolute; z-index: 20; top: 10px; right: 10px; width: 250px; max-height: calc(100% - 20px); overflow: auto; padding: 10px 12px; background: #fffffff2; border: 1px solid #cfcfcf; border-radius: 8px; box-shadow: 0 6px 20px #0004; font-size: 12.5px; }
-#infopanel[hidden] { display: none; }
-.pi-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 14px; }
-.pi-head button { border: 0; background: none; font-size: 18px; line-height: 1; cursor: pointer; color: #666; }
-#infopanel label { display: flex; flex-direction: column; gap: 3px; margin-bottom: 7px; color: #444; }
-#infopanel select, #infopanel input { font: inherit; padding: 4px 5px; border: 1px solid #c4c4c4; border-radius: 5px; background: #fff; }
+#pi-sec label { display: flex; flex-direction: column; gap: 3px; margin-bottom: 7px; color: #444; }
+#pi-sec select, #pi-sec input { font: inherit; padding: 4px 5px; border: 1px solid #c4c4c4; border-radius: 5px; background: #fff; }
 #pi-result { margin-top: 8px; padding-top: 8px; border-top: 1px solid #e2e2e2; }
 .pi-row { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; color: #444; }
 .pi-row b { color: #1a1a1a; text-align: right; }
 .pi-row.big b { font-size: 14px; color: #2f6fde; }
 .pi-note, .pi-empty { margin: 6px 0 0; color: #777; font-size: 11.5px; }
 .pi-warn { margin: 6px 0 0; color: #c62828; font-size: 11.5px; }
+#gz circle.ball:hover { stroke: #fff; stroke-width: 2px; }
