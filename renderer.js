@@ -712,7 +712,8 @@ function rebuild(m = model) {
   const planes = m.f.map((l) => planeOf(l, m));
   m.f.forEach((_, i) => groups[m === model && sel.faces.has(i) ? 1 : badFaces.has(i) ? 2 : 0].push(i));
   [faceMat, selFaceMat, badFaceMat].forEach((mat, k) => { const mesh = mergedMesh(m, groups[k], mat, planes); if (mesh) drawing.add(mesh); });
-  // Traits adoucis : entre deux faces presque dans le même plan (rond épaissi, filetage), le trait est caché
+  // Traits adoucis : seuls les tout petits traits entre deux faces presque dans le même plan (filetage) sont cachés,
+  // les autres restent visibles pour pouvoir les choisir ou les effacer
   const normals = planes.map((pl) => pl?.n);
   const NV = m.v.length, key = (a, b) => (a < b ? a * NV + b : b * NV + a);
   const u1 = new Map(), u2 = new Map(), many = new Set(); // les deux faces de chaque trait
@@ -724,7 +725,9 @@ function rebuild(m = model) {
     const kk = key(a, b);
     if (!u2.has(kk) || many.has(kk)) return false;
     const c = Math.abs(normals[u1.get(kk)].dot(normals[u2.get(kk)]));
-    return c < 1 - 1e-11 && c > 0.94; // pliure de moins de 20° (un trait qui coupe une face plate reste visible)
+    if (!(c < 1 - 1e-11 && c > 0.94)) return false; // pliure de plus de 20°, ou trait qui coupe une face plate : visible
+    const pa = m.v[a], pb = m.v[b];
+    return Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]) < 0.2; // moins de 2 mm (les filets)
   };
   const softIdx = new Set(m.e.flatMap((ed, i) => (soft(ed) ? [i] : [])));
   if (m === model) { softEdges = softIdx; softOf = model; }
@@ -1056,7 +1059,7 @@ const HINTS = {
   pencil: "Clic : poser un point · Suis un axe (rouge, vert, bleu) pour tracer droit · Maj : bloquer l'axe · Tape une longueur puis Entrée · Échap : arrêter · Un contour fermé crée une face",
   push: "Clic sur une face, bouge la souris, puis clic · Ou tape l'épaisseur puis Entrée · Échap : annuler",
   rotate: "Clic sur une pièce : pivot (sur une face, on tourne dans le plan de la face) · 2e clic : direction de départ · 3e clic : angle (tourne par pas de 15° · Alt enfoncé : rotation libre) · Ou tape un angle puis Entrée · Échap : annuler",
-  compass: 'Clic : point A (centre) · Clic : point B (rayon) · Puis tourne la souris autour : l’arc suit, il se ferme tout seul quand tu fais le tour · Clic : arrêter l’arc · Molette : nombre de segments · Échap : annuler',
+  compass: 'Clic : point A (centre) · Clic : point B (rayon) · Puis tourne la souris autour : l’arc suit · Clic : créer l’arc (fais le tour complet puis clic pour un rond) · Molette : nombre de segments · Échap : annuler',
   measure: 'Clic sur un point A, puis clic sur un point B : la distance s’affiche · Échap : effacer',
   eraser: 'Clic sur un trait pour l’effacer · Glisse sur plusieurs traits puis lâche pour tous les effacer · Effacer un trait entre deux faces du même plan les fusionne',
   move: 'Clic sur un point de la pièce (ou n’importe où dessus), puis clic sur la destination · Ou tape une distance puis Entrée · Échap : annuler',
@@ -1504,8 +1507,7 @@ function compassMove(ev) {
   const k45 = Math.round(comp.raw / 45) * 45;
   const snap = !ev.altKey && Math.abs(comp.raw - k45) <= 3;
   comp.sweep = snap ? k45 : Math.round(comp.raw);
-  if (Math.abs(comp.raw) >= 359.5) return finishArc(true); // tour complet : le rond se ferme tout seul
-  const full = false;
+  const full = Math.abs(comp.raw) >= 359.5; // tour complet : on montre le rond, il se ferme au clic
   arcLine.visible = true;
   const pts = comp.sweep ? arcPoints(full) : [comp.c.clone().addScaledVector(comp.u, comp.r)];
   for (const l of [arcHalo, arcCore]) {
@@ -1514,7 +1516,7 @@ function compassMove(ev) {
   }
   setPreview(comp.c, pts.at(-1));
   const segs = pts.length - 1;
-  label(pts.at(-1), `${Math.abs(comp.sweep)}°${snap ? ' ✓' : ''} · ${segs} segment${segs > 1 ? 's' : ''} (molette)`);
+  label(pts.at(-1), full ? `Rond complet · ${segs} segments (molette) · clic pour le créer` : `${Math.abs(comp.sweep)}°${snap ? ' ✓' : ''} · ${segs} segment${segs > 1 ? 's' : ''} (molette)`);
 }
 
 function compassClick() {
@@ -1529,7 +1531,8 @@ function compassClick() {
     Object.assign(comp, { stage: 2, raw: 0, prev: 0, sweep: 0 });
     return lastMouse && onMove(lastMouse);
   }
-  finishArc(Math.abs(comp.sweep) < 1 || Math.abs(comp.sweep) >= 360); // cliquer deux fois au même endroit : rond complet
+  if (Math.abs(comp.sweep) < 1) return; // pas encore d'arc : on attend que la souris tourne
+  finishArc(Math.abs(comp.raw) >= 359.5);
 }
 
 function finishArc(full) {
@@ -1872,7 +1875,8 @@ function findCylinder(fid, { key, users, normals }) {
       const j = u[0] === i ? u[1] : u[0];
       if (group.has(j) || !normals[j]) return;
       const c = Math.abs(normals[i].dot(normals[j]));
-      if (c < 1 - 1e-11 && c > 0.94) { group.add(j); stack.push(j); }
+      // côté voisin du tour (ou morceau du même côté, coupé là où un trait arrivait sur le rond)
+      if ((c < 1 - 1e-11 && c > 0.94) || (c >= 1 - 1e-11 && l.length === 4 && model.f[j].length === 4)) { group.add(j); stack.push(j); }
     });
   }
   if (group.size < 6) return null;
@@ -1918,24 +1922,56 @@ function threadCylinder(cyl, o) {
   const { d, u, base } = cyl, w = new V3().crossVectors(u, d); // repère du filet : y = axe du rond
   const off = model.v.length;
   model.v.push(...t.v.map(([x, y, z]) => base.clone().addScaledVector(u, x).addScaledVector(d, y).addScaledVector(w, z).toArray()));
-  // Les bords ronds des faces voisines (dessus, dessous, plaque percée) suivent maintenant le filet
-  const same = (l, ring) => l.length === ring.length && l.every((v) => ring.includes(v));
-  const swap = (l, ring) => {
-    const nl = ring.map((x) => x + off), was = planeOf(l), now = planeOf(nl);
-    return was && now && was.n.dot(now.n) < 0 ? nl.reverse() : nl;
+  // Chaque point des anciens bords ronds (dessus, dessous) va sur le point le plus proche du bord du filet
+  const ang = (i) => { const q = P(i).sub(base); return Math.atan2(q.dot(w), q.dot(u)); };
+  const turn = (a, b) => ((b - a + 3 * Math.PI) % (2 * Math.PI)) - Math.PI; // petit angle signé de a vers b
+  const remap = new Map();
+  for (const [old, mine] of [[cyl.bottom, t.bottom], [cyl.top, t.top]]) {
+    const ring = mine.map((x) => x + off), ra = ring.map(ang), dir = Math.sign(turn(ra[0], ra[1]));
+    old.forEach((v) => {
+      const a = ang(v);
+      let k = 0;
+      ra.forEach((b, j) => { if (Math.abs(turn(a, b)) < Math.abs(turn(a, ra[k]))) k = j; });
+      remap.set(v, { ring, k, dir, a });
+    });
+  }
+  // Les contours des faces voisines (dessus, dessous, plaque percée…) suivent maintenant le bord du filet,
+  // même si le rond est partagé entre plusieurs faces
+  const follow = (l) => {
+    if (!l.some((v) => remap.has(v))) return l;
+    const s0 = l.findIndex((v) => !remap.has(v));
+    const rot = s0 < 0 ? [...l, l[0]] : [...l.slice(s0), ...l.slice(0, s0)];
+    const out = [];
+    for (let i = 0; i < rot.length;) {
+      if (!remap.has(rot[i])) { out.push(rot[i++]); continue; }
+      const { ring } = remap.get(rot[i]);
+      let j = i + 1;
+      while (j < rot.length && remap.get(rot[j])?.ring === ring) j++;
+      const run = rot.slice(i, j).map((v) => remap.get(v));
+      i = j;
+      const N = ring.length, { k: k0, dir } = run[0], k1 = run.at(-1).k;
+      if (run.length === 1) { out.push(ring[k0]); continue; }
+      let sweep = 0;
+      for (let k = 1; k < run.length; k++) sweep += turn(run[k - 1].a, run[k].a);
+      const step = Math.sign(sweep) * dir || 1;
+      let steps = (((k1 - k0) * step) % N + N) % N;
+      while ((steps * 2 * Math.PI) / N < Math.abs(sweep) - Math.PI) steps += N; // tour complet (ou presque)
+      for (let k = 0; k <= steps; k++) out.push(ring[(((k0 + k * step) % N) + N) % N]);
+    }
+    if (s0 < 0) out.pop(); // le contour était tout le rond : on ne répète pas le premier point
+    return out.filter((v, k) => v !== out[(k + 1) % out.length]);
   };
   model.f.forEach((l, i) => {
     if (cyl.faces.has(i)) return;
-    for (const [ring, mine] of [[cyl.bottom, t.bottom], [cyl.top, t.top]]) {
-      if (same(l, ring)) model.f[i] = swap(l, mine);
-      model.h[i] = model.h[i].map((hl) => (same(hl, ring) ? swap(hl, mine) : hl));
-    }
+    model.f[i] = follow(l);
+    model.h[i] = model.h[i].map(follow);
   });
   const old = new Set(cyl.faces);
   model.f = model.f.filter((_, i) => !old.has(i));
   model.h = model.h.filter((_, i) => !old.has(i));
-  const used = usedEdges(), ringSet = new Set([...cyl.bottom, ...cyl.top]);
-  model.e = model.e.filter(([a, b]) => used.has(edgeKey(a, b)) || !(ringSet.has(a) || ringSet.has(b)));
+  // Traits : ceux de l'ancien rond partent, ceux qui arrivaient dessus vont au bord du filet
+  const to = (v) => { const r = remap.get(v); return r ? r.ring[r.k] : v; };
+  model.e = model.e.flatMap(([a, b]) => (remap.has(a) && remap.has(b) ? [] : [[to(a), to(b)]])).filter(([a, b]) => a !== b);
   model.e.push(...t.e.map(([a, b]) => [a + off, b + off]));
   model.f.push(...t.f.map((l) => l.map((x) => x + off)));
   model.h.push(...t.h.map((hs) => hs.map((hl) => hl.map((x) => x + off))));
@@ -1980,14 +2016,22 @@ function threadSnap(mx, my, fid) {
     if (!round) l.forEach((v, i) => pts.push({ p: P(v), type: 'vertex' }, { p: P(v).lerp(P(l[(i + 1) % l.length]), 0.5), type: 'mid' }));
     if (round || k === 0) pts.push({ p: centre(l), type: round ? 'circle' : 'center', cyl: round ? roundAt(l) : null });
   });
+  // … et tous les points et milieux de traits posés dans le même plan (bout d'un trait dessiné sur la face…)
+  const pl = planeOf(model.f[fid]), d0 = pl.n.dot(pl.pts[0]), on = (i) => Math.abs(pl.n.dot(P(i)) - d0) < 1e-4;
+  const sv = screenVerts(), near = (i) => Math.abs(sv[i * 3] - mx) < 30 && Math.abs(sv[i * 3 + 1] - my) < 30 && sv[i * 3 + 2] < 1;
+  model.v.forEach((_, i) => { if (near(i) && on(i)) pts.push({ p: P(i), type: 'vertex' }); });
+  model.e.forEach(([a, b]) => { if ((near(a) || near(b)) && on(a) && on(b)) pts.push({ p: P(a).lerp(P(b), 0.5), type: 'mid' }); });
   let best = null, tol = 14;
   pts.forEach((c) => { const [x, y, z] = toScreen(c.p); const d = Math.hypot(x - mx, y - my); if (z < 1 && d < tol) { tol = d; best = c; } });
   return best;
 }
-// Tige filetée qui sort d'une face plate, ou trou fileté percé dedans
+// Tige filetée qui sort d'une face plate, ou trou fileté percé dedans.
+// Le rond peut passer sur des traits : ceux qui séparent des faces du même plan (ou dessinés en l'air) sont coupés,
+// et leur bout à l'intérieur du rond disparaît. Seul le bord de la pièce l'arrête.
 function threadOnFlat(fid, at, o) {
-  const r = o.d / 20, before = JSON.stringify(model), hole = o.mode === 'hole';
-  let n = planeOf(model.f[fid]).n.clone();
+  const r = o.d / 20, before = JSON.stringify(model), hole = o.mode === 'hole', N = 32;
+  const pl = planeOf(model.f[fid]), d0 = pl.n.dot(pl.pts[0]);
+  let n = pl.n.clone();
   if (insideSolid(at.clone().addScaledVector(n, 1e-3), n, -1)) n.negate(); // vers l'extérieur de la pièce
   let len = o.len / 10;
   if (hole) { // épaisseur de la pièce à cet endroit : le trou traverse s'il est plus profond
@@ -1996,15 +2040,36 @@ function threadOnFlat(fid, at, o) {
     const h = _vr.intersectObjects(drawing.children.filter((x) => x.isMesh))[0];
     if (h && len >= h.distance - 1e-3) len = h.distance + 1e-3;
   }
-  const { u, w } = frame(n), N = 32;
+  const fail = (msg) => { model = normalize(JSON.parse(before)); toast(msg); return false; };
+  const on = (i) => Math.abs(pl.n.dot(P(i)) - d0) < 1e-4;
+  const lateral = (p) => { const q = p.clone().sub(at); return q.sub(n.clone().multiplyScalar(q.dot(n))).length(); };
+  const rIn = r * Math.cos(Math.PI / N); // distance du centre au milieu d'un côté du rond
+  const onRing = (i) => { const d = lateral(P(i)); return d > rIn - 1e-4 && d < r + 1e-4; };
+  // 1. Le rond (coupé là où il croise des traits)
+  const { u, w } = frame(n);
   const ids = Array.from({ length: N }, (_, k) => addVertex(at.clone().addScaledVector(u, r * Math.cos((2 * Math.PI * k) / N)).addScaledVector(w, r * Math.sin((2 * Math.PI * k) / N))));
   ids.forEach((v, k) => addEdge(v, ids[(k + 1) % N]));
-  const disc = model.f.findIndex((l) => l.length === N && l.every((v) => ids.includes(v)));
-  const fail = (msg) => { model = normalize(JSON.parse(before)); toast(msg); return false; };
+  // 2. Les traits du plan à l'intérieur du rond
+  const faceIn = model.f.map((l) => l.every(on));
+  const users = new Map();
+  model.f.forEach((l, i) => [l, ...model.h[i]].forEach((x) => x.forEach((v, k) => { const kk = edgeKey(v, x[(k + 1) % x.length]); (users.get(kk) ?? users.set(kk, []).get(kk)).push(i); })));
+  const inside = model.e.map(([a, b]) => on(a) && on(b) && lateral(P(a).lerp(P(b), 0.5)) < rIn - 1e-5);
+  if (model.e.some(([a, b], i) => inside[i] && (users.get(edgeKey(a, b)) ?? []).some((f) => !faceIn[f]))) return fail('Le rond dépasse du bord de la pièce : vise plus loin du bord');
+  if (inside.some(Boolean)) {
+    model.e = model.e.filter((_, i) => !inside[i]);
+    // Les morceaux de faces dans le rond sont refaits en un seul disque
+    const inRing = (l) => l.every((v) => lateral(P(v)) < r + 1e-4);
+    const drop = new Set(model.f.flatMap((l, i) => (faceIn[i] && inRing(l) ? [i] : [])));
+    model.f = model.f.filter((_, i) => !drop.has(i));
+    model.h = model.h.filter((_, i) => !drop.has(i));
+    remakeFaces(ids.map((v, k) => [v, ids[(k + 1) % N]]));
+  }
+  // 3. Le disque, que l'on épaissit
+  const disc = model.f.findIndex((l) => ids.every((v) => l.includes(v)) && l.every(onRing));
   if (disc < 0) return fail('Pas assez de place ici pour ce diamètre : vise plus loin du bord');
+  if (planeOf(model.f[disc]).n.dot(pl.n) < 0) { model.f[disc].reverse(); model.h[disc] = model.h[disc].map((x) => [...x].reverse()); }
   model = extruded(model, disc, n, hole ? -len : len);
-  const dist = (v) => { const q = P(v).sub(at); return q.sub(n.clone().multiplyScalar(q.dot(n))).length(); };
-  const side = model.f.findIndex((l) => l.length === 4 && l.every((v) => Math.abs(dist(v) - r) < 1e-3));
+  const side = model.f.findIndex((l) => l.length === 4 && l.every((v) => { const d = lateral(P(v)); return d > rIn - 1e-4 && d < r + 1e-4; }));
   const cyl = side >= 0 && cylinderAt(side);
   if (!cyl) return fail('Le filetage n’a pas pu être posé ici');
   threadCylinder(cyl, o);
