@@ -15,6 +15,7 @@
         <button data-cmd="window">Nouvelle fenêtre</button>
         <hr>
         <button data-cmd="open">Ouvrir…<kbd>Ctrl+O</kbd></button>
+        <button data-cmd="importstl">Importer un STL…</button>
         <button data-cmd="save">Enregistrer<kbd>Ctrl+S</kbd></button>
         <button data-cmd="saveas">Enregistrer sous…<kbd>Ctrl+Maj+S</kbd></button>
         <hr>
@@ -68,12 +69,62 @@
     <button id="thread-btn" title="Filetage (vis, écrou, tige filetée)">
       <svg viewBox="0 0 24 24"><path d="M8 2.5h8l1.5 3h-11z" fill="#9aa3b2" stroke="#3a3a3a" stroke-width="1.1" stroke-linejoin="round"/><rect x="9" y="5.5" width="6" height="16" rx="1" fill="#c9ced8" stroke="#3a3a3a" stroke-width="1.1"/><path d="M9 8.5l6-1.6M9 11.5l6-1.6M9 14.5l6-1.6M9 17.5l6-1.6M9 20.5l6-1.6" stroke="#3a3a3a" stroke-width="1.1"/></svg>
     </button>
+    <button id="shapes-btn" title="Formes toutes faites (boîte, cylindre, sphère, cône)">
+      <svg viewBox="0 0 24 24"><path d="M2.5 9.5l5-2.5 5 2.5v7l-5 2.5-5-2.5z" fill="#e3d6bd" stroke="#3a3a3a" stroke-width="1.1" stroke-linejoin="round"/><path d="M2.5 9.5l5 2.5 5-2.5M7.5 12v7" fill="none" stroke="#3a3a3a" stroke-width="1.1" stroke-linejoin="round"/><circle cx="17.5" cy="7.5" r="4.5" fill="#9cc0ff" stroke="#3a3a3a" stroke-width="1.1"/><path d="M14 20.5l3.5-7 3.5 7z" fill="#f2c94c" stroke="#3a3a3a" stroke-width="1.1" stroke-linejoin="round"/></svg>
+    </button>
+    <span class="sep"></span>
+    <button id="undo-btn" title="Annuler (Ctrl+Z)" disabled>
+      <svg viewBox="0 0 24 24"><path d="M9 7.5H15a5 5 0 0 1 0 10h-4" fill="none" stroke="#3a3a3a" stroke-width="2" stroke-linecap="round"/><path d="M9.5 3.5L5 7.5l4.5 4z" fill="#3a3a3a"/></svg>
+    </button>
+    <button id="redo-btn" title="Rétablir (Ctrl+Y)" disabled>
+      <svg viewBox="0 0 24 24"><path d="M15 7.5H9a5 5 0 0 0 0 10h4" fill="none" stroke="#3a3a3a" stroke-width="2" stroke-linecap="round"/><path d="M14.5 3.5L19 7.5l-4.5 4z" fill="#3a3a3a"/></svg>
+    </button>
+    <span class="grow"></span>
+    <button class="txt" data-view="top" title="Vue de dessus">Dessus</button>
+    <button class="txt" data-view="front" title="Vue de face">Face</button>
+    <button class="txt" data-view="side" title="Vue de côté">Côté</button>
+    <button class="txt" data-view="iso" title="Vue 3D">3D</button>
+    <button class="txt" data-view="fit" title="Recadrer pour tout voir">Tout voir</button>
+    <span class="sep"></span>
+    <button class="txt" id="info-btn" title="Poids, temps et coût d'impression">Impression 3D</button>
   </nav>
 
   <main id="viewport">
     <div id="cursor" hidden><span id="cursor-label"></span></div>
     <div id="measure" hidden></div>
-    <div id="ctxmenu" hidden><button id="ctx-delete">Supprimer</button></div>
+    <div id="ctxmenu" hidden>
+      <button class="neutral" data-mirror="0">Symétrie gauche ↔ droite</button>
+      <button class="neutral" data-mirror="2">Symétrie avant ↔ arrière</button>
+      <button class="neutral" data-mirror="1">Symétrie haut ↔ bas</button>
+      <hr>
+      <button id="ctx-delete">Supprimer</button>
+    </div>
+    <aside id="infopanel" hidden>
+      <div class="pi-head"><b>Impression 3D</b><button id="pi-close" title="Fermer">×</button></div>
+      <label>Plastique <select id="pi-mat"></select></label>
+      <label>Remplissage (%) <input id="pi-fill" type="number" value="20" min="0" max="100" step="5"></label>
+      <label>Vitesse <select id="pi-speed"></select></label>
+      <label>Prix de la bobine (€ par kg) <input id="pi-price" type="number" value="20" min="0" step="1"></label>
+      <div id="pi-result"></div>
+    </aside>
+    <div id="shape-dlg" class="dlg" hidden>
+      <form>
+        <h3>Ajouter une forme</h3>
+        <label>Forme
+          <select id="sh-kind">
+            <option value="box">Boîte</option>
+            <option value="cyl">Cylindre</option>
+            <option value="sphere">Sphère</option>
+            <option value="cone">Cône</option>
+          </select>
+        </label>
+        <label id="sh-w-row">Largeur (mm) <input id="sh-w" type="number" value="20" min="0.1" step="any"></label>
+        <label id="sh-d-row">Profondeur (mm) <input id="sh-d" type="number" value="20" min="0.1" step="any"></label>
+        <label id="sh-dia-row">Diamètre (mm) <input id="sh-dia" type="number" value="20" min="0.1" step="any"></label>
+        <label id="sh-h-row">Hauteur (mm) <input id="sh-h" type="number" value="20" min="0.1" step="any"></label>
+        <div class="dlg-buttons"><button type="button" id="sh-cancel">Annuler</button><button type="submit">Créer</button></div>
+      </form>
+    </div>
     <div id="thread-dlg" class="dlg" hidden>
       <form>
         <h3>Créer un filetage</h3>
